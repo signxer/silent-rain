@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.4.30
+- perf(macos): **启动慢**（点图标要等很久）。根因是 macOS 用 `-F`（onefile 单文件）打包：78MB 全部塞进一个可执行文件，**每次启动都要先解压到临时目录**再加载。现改为 `-D`（onedir）——可执行文件仅 11MB，依赖平铺在 `Contents/Frameworks/`，**无需解压、直接加载**，启动明显变快
+- fix(macos): 打包流程简化。PyInstaller 6.x 用 `-D -w` 会直接产出完整 `.app`（含 MacOS/Frameworks/Info.plist/签名），CI 直接采用它，不再手工拼装，避免路径与签名出错；保留图标 icns/png 复制与 Info.plist 关键键补全（走 PlistBuddy，兼容已有键）
+- 说明：Windows 仍用 `-F` 单 exe（分发方便，且 Windows 启动解压开销小）
+
 ## 2.4.29
 - fix(update): **能获取版本号但下载安装包失败**。上一版只给「更新清单」加了系统 curl 兜底，「下载」仍只走 urllib —— 打包环境下 urllib 失效时，表现就是"检查到新版本、下载却失败"。现在下载重试链也接入 curl 兜底：urllib 三次失败后自动改用系统 curl 拉取，并做同样的完整性校验
 - fix(log): **日志里"登录成功/当前用户"打印两次**。`learner.login()` 内部已输出，GUI 层又重复输出一遍，已删除 GUI 侧重复部分

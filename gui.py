@@ -5710,14 +5710,15 @@ def _get_resource_path(filename):
         base = getattr(sys, "_MEIPASS", None)
         if base:
             candidates.append(os.path.join(base, filename))
-        # .app 兜底：<X>.app/Contents/Resources/<file>
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         if sys.platform == "darwin":
-            exe = os.path.abspath(sys.executable)
-            bundle = os.path.dirname(os.path.dirname(exe))       # <X>.app/Contents
+            bundle = os.path.dirname(os.path.dirname(exe_dir))    # <X>.app/Contents
+            # onedir 打包：--add-data 的资源在 Contents/Frameworks 下
+            candidates.append(os.path.join(bundle, "Frameworks", filename))
+            # 手工放进 Resources 的副本（icns/png）
             candidates.append(os.path.join(bundle, "Resources", filename))
         # 可执行文件同目录兜底
-        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)),
-                                       filename))
+        candidates.append(os.path.join(exe_dir, filename))
     else:
         candidates.append(os.path.join(
             os.path.dirname(os.path.abspath(__file__)), filename))

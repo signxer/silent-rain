@@ -109,45 +109,52 @@ jobs:
           rm -rf icon.iconset
 
       - name: Build GUI .app
+        # 用 -D（onedir）而不是 -F（onefile）：
+        # -F 会把 78MB 全部塞进单个可执行文件，每次启动都要先解压到临时目录，
+        #   导致点图标后等很久；-D 只解包一次，之后直接加载，启动明显更快。
         # 保持单行命令（多行 \ 续行在 Git Bash 下解析失败）
-        run: pyinstaller -F -w --icon=icon.icns --add-data="icon.png:." --add-data="VERSION:." --name=Moisten gui.py
+        run: pyinstaller -D -w --icon=icon.icns --add-data="icon.png:." --add-data="VERSION:." --name=Moisten gui.py
 
       - name: Create installer package
         run: |
           mkdir -p pkgroot/Applications dist
-          # 创建 .app 包装
-          mkdir -p Moisten.app/Contents/MacOS
-          mkdir -p Moisten.app/Contents/Resources
-          cp dist/Moisten Moisten.app/Contents/MacOS/
-          # Finder 里显示的图标来自 Resources 下的 .icns，
-          # 只有 png 会导致 Finder 显示系统默认（灰底）图标。
+          # PyInstaller 6.x 用 -D -w 在 macOS 上会直接产出完整的 Moisten.app
+          # （含 MacOS/、Frameworks/、Info.plist、_CodeSignature）。
+          # 直接用它，不再手工拼装，避免路径/签名出错。
+          ls -la dist/
+          if [ -d "dist/Moisten.app" ]; then
+            cp -R dist/Moisten.app Moisten.app
+          else
+            echo "未找到 dist/Moisten.app，回退手工拼装"
+            mkdir -p Moisten.app/Contents/MacOS Moisten.app/Contents/Frameworks Moisten.app/Contents/Resources
+            cp dist/Moisten/Moisten Moisten.app/Contents/MacOS/Moisten
+            cp -R dist/Moisten/. Moisten.app/Contents/Frameworks/
+            rm -f Moisten.app/Contents/Frameworks/Moisten
+          fi
+          # 图标：Finder 看到的是 Resources 下的 icns
           cp icon.icns Moisten.app/Contents/Resources/icon.icns
-          # 运行时 setWindowIcon(QIcon("icon.png")) 仍需 png
           cp icon.png Moisten.app/Contents/Resources/
-          cat > Moisten.app/Contents/Info.plist << EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>CFBundleExecutable</key><string>Moisten</string>
-          <key>CFBundleIconFile</key><string>icon</string>
-          <key>CFBundleName</key><string>Moisten</string>
-          <key>CFBundleIdentifier</key><string>com.moisten.app</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleVersion</key><string>${{ steps.version.outputs.VERSION }}</string>
-          <key>CFBundleShortVersionString</key><string>${{ steps.version.outputs.VERSION }}</string>
-          <key>CFBundleDisplayName</key><string>Moisten</string>
-          <key>LSMinimumSystemVersion</key><string>10.15</string>
-          <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-          <key>NSHighResolutionCapable</key><true/>
-          <key>NSPrincipalClass</key><string>NSApplication</string>
-          <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-          </dict></plist>
-          EOF
-          # 校验 plist 合法性，非法直接失败（避免发布打不开的 .app）
-          plutil -lint Moisten.app/Contents/Info.plist
-          # ad-hoc 深度签名：未签名的 .app 在 macOS 上会被 Gatekeeper 拦截，
-          # 且资源未封装（Sealed Resources=none）会让系统把它当成"每次都不同"
-          # 的程序，导致网络权限提示反复出现、Dock 出现重复图标。
+          # 补齐自定义 Info.plist 键（保留 PyInstaller 生成的部分）
+          PLIST="Moisten.app/Contents/Info.plist"
+          for kv in \
+            "CFBundleIconFile:icon" \
+            "CFBundleDisplayName:Moisten" \
+            "CFBundleIdentifier:com.moisten.app" \
+            "LSApplicationCategoryType:public.app-category.productivity"; do
+            key="${kv%%:*}"; val="${kv#*:}"
+            if ! /usr/libexec/PlistBuddy -c "Print :$key" "$PLIST" >/dev/null 2>&1; then
+              /usr/libexec/PlistBuddy -c "Add :$key string $val" "$PLIST" || true
+            fi
+          done
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${{ steps.version.outputs.VERSION }}" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.VERSION }}" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ steps.version.outputs.VERSION }}" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.VERSION }}" "$PLIST"
+          for k in NSHighResolutionCapable NSSupportsAutomaticGraphicsSwitching; do
+            /usr/libexec/PlistBuddy -c "Add :$k bool true" "$PLIST" 2>/dev/null || true
+          done
+          plutil -lint "$PLIST"
+          # ad-hoc 深度签名：稳定应用身份，避免权限反复询问与 Dock 重复图标
           codesign --force --deep --sign - Moisten.app 2>&1 || true
           codesign -dv Moisten.app 2>&1 | head -5
           cp -R Moisten.app pkgroot/Applications/
@@ -158,6 +165,7 @@ jobs:
             --install-location / \
             --scripts packaging/macos \
             "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
+          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

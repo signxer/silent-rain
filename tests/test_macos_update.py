@@ -576,11 +576,11 @@ class MacOSAppIdentityTests(unittest.TestCase):
             text = f.read()
         # ad-hoc 深签名：修复"禁止修改"提示与资源未封装
         self.assertIn("codesign --force --deep --sign -", text)
-        # 关键 plist 键：高分辨率、分类、主体类
+        # 关键 plist 键：高分辨率、分类、显示名（现用 PlistBuddy 写入）
         self.assertIn("NSHighResolutionCapable", text)
         self.assertIn("LSApplicationCategoryType", text)
-        self.assertIn("NSPrincipalClass", text)
         self.assertIn("CFBundleDisplayName", text)
+        self.assertIn("PlistBuddy", text)
 
 
 class DownloadCurlFallbackTests(unittest.TestCase):
