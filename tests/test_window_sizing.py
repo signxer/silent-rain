@@ -144,9 +144,15 @@ class MacOSIconConflictTests(unittest.TestCase):
         self.assertIn('app_icon = QIcon(icon_path)', src)
 
     def test_icon_content_is_inset_to_macos_spec(self):
-        """图标内容应内缩到 ~80.5%（824/1024），否则 Dock 里比别人大一圈。"""
+        """图标内容应内缩到 ~80.5%（824/1024），否则 Dock 里比别人大一圈。
+
+        PIL 是可选依赖（CI/打包环境未必装），缺失时跳过而非让构建失败。
+        """
         import os
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError:  # pragma: no cover
+            self.skipTest("未安装 Pillow，跳过图标尺寸校验")
         path = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), "icon.png")
         if not os.path.exists(path):
