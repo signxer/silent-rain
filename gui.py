@@ -720,18 +720,52 @@ def _install_macos_pkg(pkg_path, runner=None) -> tuple:
     return False, (err or out or f"exit={code}")
 
 
-def _schedule_macos_relaunch(app_path, pid=None, popen=None) -> None:
-    """等当前进程退出后再打开新版 .app。
+def _schedule_macos_install_and_relaunch(pkg_path, app_path, pid=None,
+                                         popen=None) -> None:
+    """等旧进程退出后 **再安装** .pkg，最后打开新版 .app。
 
-    直接 open 会让新旧两个实例同时运行（抢同一份会话/浏览器），所以交给一个
-    脱离的 shell 等 PID 消失后再启动；最多等 60 秒，避免脚本永久驻留。
+    为什么必须"先退出再安装"：installer(8) 覆盖 /Applications/Moisten.app 时，
+    如果旧 .app 仍在运行，文件被占用会导致**目录被重建但内容没替换**——
+    表现为更新"成功"了、重启后却还是旧版本（实测 .app 目录时间戳更新、
+    而 Info.plist 与可执行文件仍是旧时间）。所以时序必须是：
+        旧进程退出 → installer 安装 → open 新版
+    安装需要 root，走 osascript 的 with administrator privileges 弹系统授权框。
+
+    脱离父进程（start_new_session）以免跟着旧 app 一起被清理。
     """
     popen = popen or subprocess.Popen
     pid = os.getpid() if pid is None else pid
     target = shlex.quote(str(app_path))
-    # 必须等旧进程真的退出再开新版：旧进程还活着时 open -n 会叠出第二个实例，
-    # 两个实例抢同一份会话/浏览器，新版会卡在浏览器初始化。
-    # 等不到就 TERM→KILL，最后用 open（不带 -n）启动，避免强制再开一个实例。
+    pkg = shlex.quote(str(pkg_path))
+    # 1) 等旧进程退出（最多 20 秒），不行就 TERM→KILL，绝不能带病安装
+    wait_and_kill = (
+        f"for _ in $(seq 1 40); do kill -0 {int(pid)} 2>/dev/null || break; sleep 0.5; done; "
+        f"if kill -0 {int(pid)} 2>/dev/null; then kill -TERM {int(pid)} 2>/dev/null; sleep 2; fi; "
+        f"if kill -0 {int(pid)} 2>/dev/null; then kill -KILL {int(pid)} 2>/dev/null; sleep 1; fi; "
+    )
+    # 2) 安装（osascript 转义：命令里的双引号要转义）
+    install_cmd = f"{MACOS_INSTALLER} -pkg {pkg} -target /"
+    applescript_cmd = install_cmd.replace("\\", "\\\\").replace('"', '\\"')
+    install = (
+        f"/usr/bin/osascript -e "
+        f"'do shell script \"{applescript_cmd}\" with administrator privileges'"
+    )
+    # 3) 启动新版
+    script = wait_and_kill + install + f"; /usr/bin/open {target}"
+    try:
+        popen(["/bin/sh", "-c", script], start_new_session=True)
+    except Exception:
+        pass
+
+
+def _schedule_macos_relaunch(app_path, pid=None, popen=None) -> None:
+    """已安装完成时：等当前进程退出后再打开新版 .app。
+
+    保留给"安装已落盘"的路径；安装流程请用 _schedule_macos_install_and_relaunch。
+    """
+    popen = popen or subprocess.Popen
+    pid = os.getpid() if pid is None else pid
+    target = shlex.quote(str(app_path))
     script = (
         f"for _ in $(seq 1 40); do kill -0 {int(pid)} 2>/dev/null || break; sleep 0.5; done; "
         f"if kill -0 {int(pid)} 2>/dev/null; then kill -TERM {int(pid)} 2>/dev/null; sleep 2; fi; "
@@ -5393,33 +5427,19 @@ del "%~f0"
             self._update_in_progress = False
             return
 
-        self._set_update_status("正在安装新版本（需要管理员授权）…")
-        installed_ok, reason = _install_macos_pkg(download_path)
-        if installed_ok:
-            InfoBar.success("更新完成", "正在重启新版本…", parent=self,
-                            position=InfoBarPosition.TOP)
-            # .pkg 固定装到 /Applications；用户若从别处（下载目录/AppTranslocation）
-            # 启动，也要重启新装的那份，否则重启后还是旧版本。
-            installed = MACOS_APP_INSTALL_PATH
-            target_app = installed if os.path.isdir(installed) else (
-                _macos_app_bundle() or installed)
-            # 安装已落盘：等本进程退出后再启动，避免新旧两个实例同时运行
-            _schedule_macos_relaunch(target_app)
-            self._quitting_for_update = True
-            QTimer.singleShot(500, QApplication.instance().quit)
-            return
-
-        # 授权被取消或安装失败：用系统安装器打开，让用户手动完成（并说明原因）
-        debug(f"自动安装未成功，改用系统安装器: {reason}")
-        self._set_update_status("自动安装未成功，已打开安装包")
-        InfoBar.warning("需要手动完成安装",
-                        f"已打开安装包，请按提示完成安装\n（原因：{reason[:80]}）",
-                        parent=self, position=InfoBarPosition.TOP, duration=10000)
-        try:
-            subprocess.Popen(["/usr/bin/open", download_path])
-        except Exception:
-            pass
-        self._update_in_progress = False
+        # 关键：installer(8) 覆盖 /Applications/Moisten.app 时，如果旧 .app 仍在运行，
+        # 文件被占用会导致"目录重建但内容没替换"——更新看似成功、重启后还是旧版本。
+        # 所以把「退出旧进程 → 安装 → 启动新版」整条链交给一个脱离的 shell 执行，
+        # 本进程只负责示意并立刻退出。安装需要 root，脚本里用 osascript 申请授权。
+        installed = MACOS_APP_INSTALL_PATH
+        target_app = installed if os.path.isdir(installed) else (
+            _macos_app_bundle() or installed)
+        self._set_update_status("正在退出并安装新版本（稍后会弹出授权框）…")
+        InfoBar.success("更新中", "即将重启并安装新版本，请在系统弹窗中授权",
+                        parent=self, position=InfoBarPosition.TOP)
+        _schedule_macos_install_and_relaunch(download_path, target_app)
+        self._quitting_for_update = True
+        QTimer.singleShot(500, QApplication.instance().quit)
 
     def _load_saved_config(self):
         """加载保存的配置，返回是否有完整配置"""

@@ -248,8 +248,7 @@ class MacOSUpdateLaunchTests(unittest.TestCase):
     def _window(self):
         return _FakeUpdateWindow("/tmp/Moisten-2.3.9-macOS.pkg")
 
-    def _run(self, window, install_ok=True, frozen=True,
-             installed_app_exists=True, executable=None):
+    def _run(self, window, frozen=True, installed_app_exists=True, executable=None):
         with patch("gui.platform.system", return_value="Darwin"), \
              patch("gui.sys.frozen", frozen, create=True), \
              patch("gui.sys.executable",
@@ -257,8 +256,7 @@ class MacOSUpdateLaunchTests(unittest.TestCase):
              patch("gui.os.path.isfile", return_value=True), \
              patch("gui.os.path.isdir", return_value=installed_app_exists), \
              patch("gui.os.path.abspath", side_effect=lambda p: p), \
-             patch("gui._install_macos_pkg",
-                    return_value=(install_ok, "" if install_ok else "test-fail")) as install, \
+             patch("gui._schedule_macos_install_and_relaunch") as schedule, \
              patch("gui._schedule_macos_relaunch") as relaunch, \
              patch("gui.subprocess.Popen") as popen, \
              patch("gui.InfoBar"), \
@@ -266,46 +264,39 @@ class MacOSUpdateLaunchTests(unittest.TestCase):
              patch("gui.QApplication.instance",
                    return_value=type("A", (), {"quit": lambda self: None})()):
             gui.MainWindow._launch_update_process(window)
-        return install, relaunch, popen, single_shot
+        return schedule, relaunch, popen, single_shot
 
-    def test_pkg_is_installed_then_relaunched(self):
+    def test_pkg_installs_only_after_quitting(self):
+        """关键时序：安装交给"退出后"的脚本，而不是同步安装（旧进程占用会导致
+        目录重建但内容不替换，重启后仍是旧版本）。"""
         window = self._window()
-        install, relaunch, popen, single_shot = self._run(window, install_ok=True)
-        install.assert_called_once_with("/tmp/Moisten-2.3.9-macOS.pkg")
-        relaunch.assert_called_once()
-        self.assertEqual(relaunch.call_args.args[0], "/Applications/Moisten.app")
+        schedule, relaunch, popen, single_shot = self._run(window)
+        schedule.assert_called_once()
+        args = schedule.call_args.args
+        self.assertEqual(args[0], "/tmp/Moisten-2.3.9-macOS.pkg")
+        self.assertEqual(args[1], "/Applications/Moisten.app")
+        self.assertTrue(window._quitting_for_update)
         single_shot.assert_called_once()
         popen.assert_not_called()
 
-    def test_relaunch_targets_installed_app_when_run_from_elsewhere(self):
-        """从下载目录启动时，重启的必须是新装到 /Applications 的那份。"""
+    def test_install_targets_installed_app_when_run_from_elsewhere(self):
+        """从下载目录启动时，安装/重启的目标必须是 /Applications 那份。"""
         window = self._window()
-        _install, relaunch, _popen, _single = self._run(
+        schedule, _relaunch, _popen, _single = self._run(
             window, executable="/Users/me/Downloads/Moisten.app/Contents/MacOS/Moisten")
-        self.assertEqual(relaunch.call_args.args[0], "/Applications/Moisten.app")
+        self.assertEqual(schedule.call_args.args[1], "/Applications/Moisten.app")
 
-    def test_relaunch_falls_back_to_current_bundle(self):
+    def test_target_falls_back_to_current_bundle(self):
         window = self._window()
-        _install, relaunch, _popen, _single = self._run(
+        schedule, _relaunch, _popen, _single = self._run(
             window, installed_app_exists=False,
             executable="/Users/me/Downloads/Moisten.app/Contents/MacOS/Moisten")
-        self.assertEqual(relaunch.call_args.args[0], "/Users/me/Downloads/Moisten.app")
-
-    def test_failed_install_falls_back_to_system_installer(self):
-        window = self._window()
-        install, relaunch, popen, single_shot = self._run(window, install_ok=False)
-        install.assert_called_once()
-        relaunch.assert_not_called()
-        single_shot.assert_not_called()
-        self.assertEqual(popen.call_args.args[0],
-                         ["/usr/bin/open", "/tmp/Moisten-2.3.9-macOS.pkg"])
-        # 失败后可再次尝试更新，不能卡在「更新中」
-        self.assertFalse(window._update_in_progress)
+        self.assertEqual(schedule.call_args.args[1], "/Users/me/Downloads/Moisten.app")
 
     def test_source_run_opens_pkg_without_installing(self):
         window = self._window()
-        install, relaunch, popen, _single = self._run(window, frozen=False)
-        install.assert_not_called()
+        schedule, relaunch, popen, _single = self._run(window, frozen=False)
+        schedule.assert_not_called()
         relaunch.assert_not_called()
         self.assertEqual(popen.call_args.args[0],
                          ["/usr/bin/open", "/tmp/Moisten-2.3.9-macOS.pkg"])
@@ -314,8 +305,8 @@ class MacOSUpdateLaunchTests(unittest.TestCase):
     def test_non_pkg_artifact_is_not_installed(self):
         window = self._window()
         window._update_download_path = "/tmp/Moisten-2.3.9-Windows.exe"
-        install, relaunch, _popen, _single = self._run(window)
-        install.assert_not_called()
+        schedule, relaunch, _popen, _single = self._run(window)
+        schedule.assert_not_called()
         relaunch.assert_not_called()
         self.assertFalse(window._update_in_progress)
 
@@ -396,6 +387,60 @@ class UpdateQuitFlowTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not permitted", reason)
         self.assertTrue(any("installer 退出码=1" in m for m in logs), logs)
+
+
+class MacOSQuitBeforeInstallTests(unittest.TestCase):
+    """核心修复：必须先等旧进程退出，再执行 installer，最后 open 新版。
+
+    实测症状：v2.4.20 → 2.4.22 更新后 .app 目录时间戳变了，但 Info.plist 与
+    可执行文件仍是旧时间 —— 说明旧进程占用导致覆盖失败，重启后还是旧版本。
+    """
+
+    def _script(self, pkg="/tmp/Moisten 2.4.22-macOS.pkg",
+                app="/Applications/Moisten.app", pid=4242):
+        captured = []
+        gui._schedule_macos_install_and_relaunch(
+            pkg, app, pid=pid,
+            popen=lambda args, **kw: captured.append((args, kw)))
+        self.assertTrue(captured, "必须启动脱离的 shell 脚本")
+        return captured[0][0][2], captured[0][1]
+
+    def test_waits_for_old_pid_before_install(self):
+        script, _kw = self._script()
+        wait_pos = script.find("kill -0 4242")
+        install_pos = script.find("installer -pkg")
+        self.assertGreater(wait_pos, -1)
+        self.assertGreater(install_pos, -1)
+        self.assertLess(wait_pos, install_pos,
+                        "必须先等旧进程退出（kill -0 轮询）再安装")
+
+    def test_install_precedes_open(self):
+        script, _kw = self._script()
+        self.assertLess(script.find("installer -pkg"),
+                        script.find("/usr/bin/open"),
+                        "必须先安装再启动新版")
+
+    def test_uses_osascript_admin_privileges(self):
+        script, _kw = self._script()
+        self.assertIn("/usr/bin/osascript", script)
+        self.assertIn("with administrator privileges", script)
+
+    def test_paths_with_spaces_are_quoted(self):
+        """含空格的 pkg 路径必须被整体引用，否则 shell 会把它拆成两个参数。"""
+        script, _kw = self._script()
+        self.assertIn("'/tmp/Moisten 2.4.22-macOS.pkg'", script)
+
+    def test_script_is_detached_from_parent(self):
+        _script, kw = self._script()
+        self.assertTrue(kw.get("start_new_session"),
+                        "脚本必须脱离父进程，否则跟着旧 app 一起被杀")
+
+    def test_launch_uses_new_flow_not_sync_install(self):
+        """_launch_macos_update 不能再同步调用 installer（会带病安装）。"""
+        import inspect
+        src = inspect.getsource(gui.MainWindow._launch_macos_update)
+        self.assertIn("_schedule_macos_install_and_relaunch", src)
+        self.assertNotIn("_install_macos_pkg(download_path)", src)
 
 
 if __name__ == "__main__":
