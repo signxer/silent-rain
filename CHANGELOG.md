@@ -5,7 +5,7 @@
 - feat(mini_login): 新增独立的可被其它 Web 调用的最简登录服务（`mini_login/`，Flask，`POST /api/login` 返回用户名+token、`GET /api/me`、`POST /api/register`），自带演示页与说明
 - fix(mini_login): 密码校验改用 `secrets.compare_digest` 常量时间比较，避免时序侧信道
 - chore: `mini_login/users.json` 加入 `.gitignore`，运行时用户数据不入库
-- test(mini_login): 新增 10 项接口测试（登录成功/错密码/未知用户/缺字段、me 有效与无效 token、注册后登录、重复注册 409、密码不落盘明文、兼容历史明文密码）
+- test(mini_login): 新增 10 项接口测试（登录成功/错密码/未知用户/缺字段、me 有效与无效 token、注册后登录、重复注册 409、密码不落盘明文、兼容历史明文密码）；**未安装 Flask 时整组跳过**，不影响 CI 与打包环境
 - refactor(main): 登录确认处的用户名读取复用 `current_user_name`，删掉重复的 user-box→localStorage 兜底
 - chore(main): 移除 5 个未使用的 import（`BrowserContext`、`rich.progress` 一族）
 - fix(diag): 登录状态检查与登录按钮等待失败补 `debug()` 留痕，不再静默吞异常导致误判难查

@@ -14,7 +14,16 @@ import sys
 import tempfile
 import unittest
 
+# Flask 是 mini_login 的可选依赖：CI/打包环境不一定装它。
+# 缺依赖时跳过这组测试，而不是让整个构建失败。
+try:
+    import flask  # noqa: F401
+    _HAS_FLASK = True
+except ImportError:  # pragma: no cover
+    _HAS_FLASK = False
 
+
+@unittest.skipUnless(_HAS_FLASK, "未安装 flask，跳过 mini_login 接口测试")
 class MiniLoginTests(unittest.TestCase):
     def setUp(self):
         # 把模块级用户数据指向临时文件，避免写进仓库
