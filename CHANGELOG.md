@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.4.24
+- feat(icon): 按 **macOS 26/27 (Liquid Glass)** 规范重做应用图标 —— 保留原有「蓝青双色翻开的书」造型，套入超椭圆（squircle）圆角容器（圆角半径 = 画布 22.37%，Apple 标准轮廓），加顶部玻璃高光与内描边
+- fix(icon): **Finder 里显示灰底默认图标** —— 构建脚本只把 `icon.png` 拷进 `Contents/Resources`，而 Info.plist 的 `CFBundleIconFile` 指向 `icon`，macOS 会去找 `.icns` 却找不到。现在同时把 `icon.icns` 放进 Resources
+- fix(icon): **Dock/窗口显示巨大透明图标** —— 原 `icon.png` 内容不居中且四周留白不均（下边 93px vs 上边 34px），Qt 按原图渲染显得偏大。现已按规范居中并铺满 squircle
+- fix(icon): `_get_resource_path` 增加 `.app/Contents/Resources` 与可执行文件同目录兜底，避免打包后找不到 `icon.png` 导致运行时图标退化
+- chore: 仓库内直接提交 `icon.icns`（10 个规范尺寸），CI 与本地构建一致
+
 ## 2.4.23
 - fix(macos): **修复 macOS 自动更新"装了却没生效"**。原流程是"先在应用内调 installer 安装 → 安装完再退出"，但 installer 覆盖 `/Applications/Moisten.app` 时旧 .app 仍在运行、文件被占用，结果**目录被重建但内容没替换**——更新看起来成功，重启后还是旧版本（实测 .app 目录时间戳更新、Info.plist 与可执行文件仍是旧时间）
 - fix(macos): 改为**先退出、再安装、最后启动**：把整条链交给脱离的 shell 脚本执行——等旧 PID 消失（必要时 TERM/KILL）→ `installer(8)` 安装（osascript 申请管理员授权）→ `open` 新版

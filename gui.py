@@ -5594,12 +5594,33 @@ del "%~f0"
 
 
 def _get_resource_path(filename):
-    """获取资源文件路径（兼容 PyInstaller 打包）"""
+    """获取资源文件路径（兼容 PyInstaller 打包与手工拼装的 .app）。
+
+    打包后 PyInstaller 把 --add-data 的内容解到 sys._MEIPASS；但 macOS 的
+    .app 是我们手工拼的壳（不是 pyinstaller --windowed 产物），为了稳妥，
+    再按 .app/Contents/Resources 兜底找一次 —— 否则会拿不到 icon.png，
+    运行时图标就退化成系统默认。
+    """
+    candidates = []
     if getattr(sys, 'frozen', False):
-        base = sys._MEIPASS
+        base = getattr(sys, "_MEIPASS", None)
+        if base:
+            candidates.append(os.path.join(base, filename))
+        # .app 兜底：<X>.app/Contents/Resources/<file>
+        if sys.platform == "darwin":
+            exe = os.path.abspath(sys.executable)
+            bundle = os.path.dirname(os.path.dirname(exe))       # <X>.app/Contents
+            candidates.append(os.path.join(bundle, "Resources", filename))
+        # 可执行文件同目录兜底
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)),
+                                       filename))
     else:
-        base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, filename)
+        candidates.append(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), filename))
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0] if candidates else filename
 
 
 def _updated_exe_name(old_path: str) -> str:

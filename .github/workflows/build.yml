@@ -119,6 +119,10 @@ jobs:
           mkdir -p Moisten.app/Contents/MacOS
           mkdir -p Moisten.app/Contents/Resources
           cp dist/Moisten Moisten.app/Contents/MacOS/
+          # Finder 里显示的图标来自 Resources 下的 .icns，
+          # 只有 png 会导致 Finder 显示系统默认（灰底）图标。
+          cp icon.icns Moisten.app/Contents/Resources/icon.icns
+          # 运行时 setWindowIcon(QIcon("icon.png")) 仍需 png
           cp icon.png Moisten.app/Contents/Resources/
           cat > Moisten.app/Contents/Info.plist << EOF
           <?xml version="1.0" encoding="UTF-8"?>
