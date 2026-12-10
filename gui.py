@@ -498,6 +498,10 @@ EXAM_RETRY_TIMEOUT = 30
 # 上次已通过时询问"跳过还是再考"的倒计时（秒）；倒计时内不操作 = 跳过不考
 EXAM_PASSED_RETRY_TIMEOUT = 10
 
+# 学习重启时等待旧 worker 退出的硬上限（秒）。浏览器卡死时 worker 可能
+# 永远不退出，超过这个时间就强制放弃等待，避免界面永久停在"正在应用设置"。
+RESTART_FORCE_TIMEOUT = 90
+
 
 RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
 REPO_NAME = "signxer/silent-rain"
@@ -2727,6 +2731,7 @@ class DashboardScreen(QWidget):
             self._restart_started_at = __import__("time").monotonic()
             self._restart_cancel_requested = False
             self._restart_slow_notice = False
+            self._restart_force_done = False
             self._on_log("检测到学习中，正在停止旧任务并应用新设置…", "yellow")
             self.lbl_session_state.setText("正在应用设置")
             self.lbl_current_hint.setText("正在安全停止当前任务")
@@ -2823,6 +2828,30 @@ class DashboardScreen(QWidget):
         if elapsed >= 15 and not getattr(self, "_restart_slow_notice", False):
             self._on_log("旧任务仍在清理中，窗口可以继续操作；完成后会自动应用新设置", "yellow")
             self._restart_slow_notice = True
+        # 硬超时兜底：浏览器进程卡死时 isRunning() 可能永远为 True，
+        # 不能让界面永久停在"正在应用设置"（用户再也无法重新开始学习）。
+        if elapsed >= RESTART_FORCE_TIMEOUT and not getattr(
+                self, "_restart_force_done", False):
+            self._restart_force_done = True
+            self._on_log("旧任务清理超时，已强制放弃等待；"
+                         "可稍后手动再次开始学习", "red")
+            timer = getattr(self, "_restart_timer", None)
+            if timer:
+                timer.stop()
+                timer.deleteLater()
+                self._restart_timer = None
+            self._restart_pending = False
+            self._restart_worker = None
+            worker = getattr(self, "_worker", None)
+            try:
+                if worker and worker.isRunning():
+                    worker.terminate()
+                    worker.wait(3000)
+            except Exception:
+                pass
+            self.lbl_session_state.setText("已完成")
+            self.lbl_current_hint.setText("旧任务清理超时，请重新开始")
+            self.btn_stop.setEnabled(False)
 
     @staticmethod
     def _status_kind(status):

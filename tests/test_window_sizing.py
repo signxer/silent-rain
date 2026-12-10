@@ -71,3 +71,39 @@ class WindowSizingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestartPollHardTimeoutTests(unittest.TestCase):
+    """学习重启等待旧 worker 退出的硬超时兜底。
+
+    浏览器卡死时 worker.isRunning() 可能永远为 True，原实现会无限轮询，
+    界面永久停在"正在应用设置"，用户再也无法重新开始学习。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import gui
+            cls.gui = gui
+        except Exception:  # pragma: no cover
+            raise unittest.SkipTest("GUI 不可导入")
+
+    def test_force_timeout_constant_is_finite(self):
+        self.assertGreater(self.gui.RESTART_FORCE_TIMEOUT, 15,
+                           "硬超时必须晚于 15 秒的安抚提示")
+        self.assertLessEqual(self.gui.RESTART_FORCE_TIMEOUT, 300,
+                             "硬超时不宜过长，否则用户等太久")
+
+    def test_poll_stops_polling_after_force_timeout(self):
+        """超时后必须停表、清状态，不能继续每 100ms 轮询。"""
+        import inspect
+        src = inspect.getsource(self.gui.DashboardScreen._poll_learning_restart)
+        self.assertIn("RESTART_FORCE_TIMEOUT", src)
+        self.assertIn("timer.stop()", src)
+        self.assertIn("self._restart_pending = False", src)
+
+    def test_force_flag_reset_on_new_restart(self):
+        """每次新的重启开始时重置标志，否则第二次重启会被误判为已超时。"""
+        import inspect
+        src = inspect.getsource(self.gui.DashboardScreen.start_learning)
+        self.assertIn("_restart_force_done = False", src)
