@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.4.27
+- fix(macos): **Dock 出现"一大一小"两个图标**。根因有两处：
+  1. 程序在 macOS 上仍然 `setWindowIcon(QIcon("icon.png"))`，用 1024×1024 的 PNG **覆盖**了 `.app` bundle 的 `icon.icns`，Dock 里于是同时出现两个尺寸的图标。现在 macOS 下不再设置运行时图标，交给 bundle 的 icns；
+  2. `icon.png` 的 squircle 内容**铺满 100% 画布**，而 macOS 规范要求内容内缩到约 **80.5%（824/1024）**、四周各留 100px —— 满幅渲染会比其他 app 大一圈。已重新内缩并重生成 icns
+- fix(macos): 启动画面仍使用 PNG 图标（只是不再用于窗口/Dock），不影响视觉
+
 ## 2.4.26
 - fix(update): **网络正常却报"获取更新清单失败"**。打包后的 Python 环境偶发 urllib 全部失败（证书/网络栈差异），现已增加**系统 curl 兜底** —— urllib 全挂时用 curl 再取一遍（macOS 与新版 Windows 都自带 curl，走系统网络栈）。实测模拟 urllib 全线失败后仍能取到清单
 - fix(update): 清单拉取失败时把每个候选源的**具体错误**写进调试日志，不再静默吞掉，便于排查

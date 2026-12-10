@@ -4973,8 +4973,12 @@ class MainWindow(_BaseWindow):
 
         # 设置窗口图标
         icon_path = _get_resource_path("icon.png")
+        # macOS：窗口图标交给系统（bundle 的 icns）。
+        # 仍用 png 构造 app_icon 供启动画面使用，但**不** setWindowIcon，
+        # 否则 Qt 会用大尺寸 PNG 覆盖 Dock 图标，出现"一大一小"两个图标。
         app_icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
-        self.setWindowIcon(app_icon)
+        if platform.system() != "Darwin":
+            self.setWindowIcon(app_icon)
 
         # 创建启动画面
         from qfluentwidgets import SplashScreen
@@ -5818,10 +5822,14 @@ def _main():
         app.setStyle("Windows")
     apply_theme(app, "auto")
 
-    # 设置应用图标（全局生效）
-    icon_path = _get_resource_path("icon.png")
-    if os.path.exists(icon_path):
-        app.setWindowIcon(QIcon(icon_path))
+    # 设置应用图标（全局生效）。
+    # macOS 上**不要**用 PNG 覆盖：Dock 图标由 .app 的 Contents/Resources/icon.icns
+    # 提供，程序再 setWindowIcon(png) 会让 Qt 用大尺寸 PNG 覆盖它，
+    # 表现为 Dock 里出现"一大一小"两个图标（大的是 PNG，正常的是 icns）。
+    if platform.system() != "Darwin":
+        icon_path = _get_resource_path("icon.png")
+        if os.path.exists(icon_path):
+            app.setWindowIcon(QIcon(icon_path))
 
     window = MainWindow()
     window.show()
