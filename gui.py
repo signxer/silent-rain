@@ -2689,6 +2689,8 @@ class DashboardScreen(QWidget):
 
     def _update_runtime(self):
         if self._runtime_start is None:
+            # 没有运行中的会话时别空转定时器（防御性，避免误启动后白耗 CPU）
+            self._runtime_timer.stop()
             return
         elapsed = max(0, int(__import__("time").time() - self._runtime_start))
         self.lbl_runtime.setText(f"{elapsed // 3600:02d}:{elapsed % 3600 // 60:02d}:{elapsed % 60:02d}")
@@ -3107,6 +3109,15 @@ class DashboardScreen(QWidget):
                 thread.done_signal.emit(1, 0)
                 return
             log("登录成功", "green")
+            # 读取并展示当前登录用户自己的名字（仅当前登录人）
+            try:
+                uname = await learner.current_user_name()
+                if uname:
+                    log(f"当前用户: {uname}", "green")
+                else:
+                    log("未能读取当前用户名", "yellow")
+            except Exception:
+                pass
 
             # 手动模式：直接从指定URL学习（不依赖学习目标，需在任何目标检查之前）
             if cfg_mode == "manual":
@@ -4019,6 +4030,7 @@ class DashboardScreen(QWidget):
     def _tick_eta(self):
         """每秒刷新倒计时"""
         if self._eta_seconds is None:
+            # ETA 已经没必要刷新了，停掉定时器，别每秒空转
             self._eta_timer.stop()
             return
         self._update_eta_label()

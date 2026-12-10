@@ -34,9 +34,9 @@ if platform.system() == "Windows":
 
 import click
 from dotenv import load_dotenv
-from playwright.async_api import async_playwright, Browser, Page, BrowserContext
+from playwright.async_api import async_playwright, Browser, Page
 from rich.console import Console
-from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
+# (rich.progress 相关已不再使用，按需包内导入避免死import)
 from rich.table import Table
 
 load_dotenv()
@@ -1911,8 +1911,9 @@ class AutoLearner:
                 if notlogin_tips > 0 or notlogin_btn > 0:
                     console.print('发现未登录提示“登录跟进你的学习进度”，判定未登录', style='yellow')
                     return False
-            except:
-                pass
+            except Exception as e:
+                # 读不到只是缺一条判据，但记下来便于排查误判
+                debug(f"登录状态检查: 未登录标志元素读取失败 {type(e).__name__}")
             
             # 3) 检查用户盒子：显示"登录"=未登录，显示用户名=已登录
             try:
@@ -1920,8 +1921,8 @@ class AutoLearner:
                 if "登录" in user_box_text and len(user_box_text.strip()) < 10:
                     console.print("用户盒子显示「登录」，判定未登录", style="yellow")
                     return False
-            except:
-                pass
+            except Exception as e:
+                debug(f"登录状态检查: 用户盒子读取失败 {type(e).__name__}")
             
             # 4) 页面文本兜底判断
             page_text = await page.locator("body").inner_text(timeout=5000)
@@ -2088,19 +2089,10 @@ class AutoLearner:
 
         console.print("自动登录", style="bold blue")
         if await self.check_login_status(page):
-            # 显示当前用户并询问是否切换
+            # 显示当前用户并询问是否切换（current_user_name 内部已做
+            # user-box→localStorage 的兜底与去空，这里直接用）
             try:
-                _uname = ""
-                try:
-                    _uname = await page.locator(".ccb-user-box").inner_text(timeout=3000)
-                except:
-                    pass
-                if not _uname:
-                    try:
-                        _uname = await page.evaluate("() => localStorage.getItem('userName') || ''")
-                    except:
-                        pass
-                _uname = (_uname or "").strip()
+                _uname = await self.current_user_name(page)
                 if _uname:
                     console.print(f"当前用户: {_uname}", style="green")
                     _switch = await async_input("是否切换用户？(y/n)", default="n", timeout=5)
@@ -2426,6 +2418,14 @@ class AutoLearner:
                 if "/sys/#/login" not in page.url:
                     break
             _log("登录成功", "green")
+            try:
+                uname = await self.current_user_name(page)
+                if uname:
+                    _log(f"当前用户: {uname}", "green")
+                else:
+                    _log("未能读取当前用户名", "yellow")
+            except Exception:
+                pass
             return
 
         login_url = "https://u.ccb.com/sys/#/login"
@@ -2511,8 +2511,8 @@ class AutoLearner:
                 login_button = page.get_by_role("button", name="登录")
                 try:
                     await login_button.wait_for(state="visible", timeout=10000)
-                except:
-                    pass
+                except Exception as e:
+                    debug(f"登录按钮未在超时内变可见（仍尝试点击）: {type(e).__name__}")
                 try:
                     await login_button.click(timeout=10000)
                 except Exception:
@@ -2549,6 +2549,14 @@ class AutoLearner:
 
                 if logged_in:
                     _log("登录成功", "green")
+                    try:
+                        uname = await self.current_user_name(page)
+                        if uname:
+                            _log(f"当前用户: {uname}", "green")
+                        else:
+                            _log("未能读取当前用户名", "yellow")
+                    except Exception:
+                        pass
                     return
 
                 _log(f"登录超时(尝试 {attempt}/{max_retries})", "red")
@@ -2557,6 +2565,26 @@ class AutoLearner:
                 _log(f"自动登录失败(尝试 {attempt}/{max_retries}): {e}", "red")
 
         raise Exception(f"登录失败，已重试 {max_retries} 次")
+
+    async def current_user_name(self, page=None) -> str:
+        """读取当前已登录用户的姓名（仅当前登录人自己的名字，用于展示）。
+
+        优先取页面右上角用户盒子(.ccb-user-box)的文本，取不到再退到
+        localStorage['userName']。均读不到时返回空字符串，调用方自行降级。
+        """
+        if page is None:
+            page = self.pages[0]
+        name = ""
+        try:
+            name = await page.locator(".ccb-user-box").inner_text(timeout=2000)
+        except Exception:
+            pass
+        if not name or not name.strip():
+            try:
+                name = await page.evaluate("() => localStorage.getItem('userName') || ''")
+            except Exception:
+                name = ""
+        return (name or "").strip()
 
     async def get_workshops(self, page: Page) -> List[Dict]:
         """获取专题班列表 - 从.card结构提取所有专题班"""

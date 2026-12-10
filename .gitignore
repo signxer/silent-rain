@@ -32,3 +32,6 @@ build/
 
 # 工具临时目录
 .dsh-vision-toolkit/
+
+# mini_login 演示服务的运行时数据
+mini_login/users.json

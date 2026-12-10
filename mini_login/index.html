@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini_login · 登录取姓名</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(135deg, #0f766e, #0ea5e9);
+    min-height: 100vh; margin: 0; color: #0f172a;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    background: #fff; border-radius: 16px; padding: 32px 28px; width: 360px;
+    box-shadow: 0 20px 50px rgba(0,0,0,.25);
+  }
+  h2 { margin: 0 0 4px; }
+  .sub { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+  label { display: block; font-size: 13px; color: #475569; margin: 12px 0 4px; }
+  input {
+    width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px;
+    font-size: 14px; outline: none;
+  }
+  input:focus { border-color: #0ea5e9; }
+  button {
+    width: 100%; margin-top: 18px; padding: 11px; border: 0; border-radius: 8px;
+    background: #0ea5e9; color: #fff; font-size: 15px; cursor: pointer; font-weight: 600;
+  }
+  button:hover { background: #0284c7; }
+  .msg { margin-top: 16px; font-size: 14px; border-radius: 8px; padding: 10px 12px; display: none; }
+  .msg.ok { display:block; background:#ecfdf5; color:#047857; }
+  .msg.err { display:block; background:#fef2f2; color:#b91c1c; }
+  .hint { margin-top: 14px; font-size: 12px; color: #94a3b8; }
+  a { margin-left: 4px; color:#0ea5e9; text-decoration:none; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>登录</h2>
+    <div class="sub">登录成功后显示当前用户的名字</div>
+    <label>用户名</label>
+    <input id="username" placeholder="如 caoshuheng" autocomplete="username">
+    <label>密码</label>
+    <input id="password" type="password" placeholder="如 test123" autocomplete="current-password">
+    <button id="btn" onclick="doLogin()">登 录</button>
+
+    <div id="msg" class="msg"></div>
+
+    <div class="hint">
+      演示账号：caoshuheng / test123 · zhangsan / test123
+      <a href="#" onclick="showRegister();return false;">注册新用户</a>
+    </div>
+  </div>
+
+<script>
+  let token = "";
+
+  async function doLogin() {
+    const username = document.getElementById("username").value.trim();
+    const password = document.getElementById("password").value;
+    const msg = document.getElementById("msg");
+    if (!username || !password) { show(msg, "请输入用户名和密码", "err"); return; }
+
+    const res = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      token = data.token;
+      show(msg, `登录成功 · 你好，${data.name}（${username}）`, "ok");
+    } else {
+      show(msg, data.message || "登录失败", "err");
+    }
+  }
+
+  // 演示：凭 token 再取一次名字（GET /api/me?token=…）
+  async function whoami() {
+    if (!token) { show(document.getElementById("msg"), "请先登录", "err"); return; }
+    const res = await fetch("/api/me?token=" + encodeURIComponent(token));
+    const data = await res.json();
+    if (data.ok) show(document.getElementById("msg"), `当前用户：${data.name}`, "ok");
+    else show(document.getElementById("msg"), data.message, "err");
+  }
+
+  function showRegister() {
+    const name = prompt("新用户名");
+    const pw = prompt("密码");
+    const real = prompt("姓名");
+    if (!name || !pw) return;
+    fetch("/api/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: name, password: pw, name: real })
+    }).then(r => r.json()).then(data => {
+      const el = document.getElementById("msg");
+      show(el, data.message, data.ok ? "ok" : "err");
+    });
+  }
+
+  function show(el, text, kind) {
+    el.className = "msg " + kind;
+    el.textContent = text;
+  }
+</script>
+</body>
+</html>

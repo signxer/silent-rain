@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.4.21
+- feat(login): 登录成功后显示**当前登录用户自己的姓名**（优先读页面用户盒子 `.ccb-user-box`，读不到退到 `localStorage.userName`），登录确认时会话切换提示也复用同一读取逻辑
+- feat(mini_login): 新增独立的可被其它 Web 调用的最简登录服务（`mini_login/`，Flask，`POST /api/login` 返回用户名+token、`GET /api/me`、`POST /api/register`），自带演示页与说明
+- fix(mini_login): 密码校验改用 `secrets.compare_digest` 常量时间比较，避免时序侧信道
+- chore: `mini_login/users.json` 加入 `.gitignore`，运行时用户数据不入库
+- test(mini_login): 新增 10 项接口测试（登录成功/错密码/未知用户/缺字段、me 有效与无效 token、注册后登录、重复注册 409、密码不落盘明文、兼容历史明文密码）
+- refactor(main): 登录确认处的用户名读取复用 `current_user_name`，删掉重复的 user-box→localStorage 兜底
+- chore(main): 移除 5 个未使用的 import（`BrowserContext`、`rich.progress` 一族）
+- fix(diag): 登录状态检查与登录按钮等待失败补 `debug()` 留痕，不再静默吞异常导致误判难查
+- perf(ui): ETA/运行时定时器在无数据时自停，避免空转
+
 ## 2.4.20
 - refactor(timeout): 收敛高频硬编码超时为命名常量 —— `PAGE_NAV_TIMEOUT`(goto/reload/关键节点, 20s)、`PAGE_LOAD_TIMEOUT`(次级导航/登录, 15s)、`PAGE_SETTLE_WAIT`(落地稳定, 3s)、`PAGE_REFRESH_WAIT`(轻量重载, 2s)、`PAGE_SHORT_WAIT`(翻页衔接, 1s)。共替换 82 处 magic number，语义相同、数值不变，统一调参不再逐个找
 - 说明：本次只做"把散落的相同数值命名"，不改任何等待时长/逻辑，纯维护性改动；全量测试与 console 泄漏检查均通过
