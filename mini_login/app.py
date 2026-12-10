@@ -54,19 +54,45 @@ def _save_users(users):
         json.dump(users, f, ensure_ascii=False, indent=2)
 
 
-def _hash_password(pw, salt=None):
-    salt = salt or secrets.token_hex(8)
-    digest = hashlib.sha256((salt + pw).encode("utf-8")).hexdigest()
-    return f"{salt}${digest}"
+# PBKDF2 参数：迭代次数越高越安全、耗时也越长。10 万次在普通机器上
+# 约几十毫秒，对登录接口完全可接受，能显著抬高离线爆破成本。
+PBKDF2_ITERATIONS = 100_000
+PBKDF2_ALGO = "sha256"
+# 存储格式：pbkdf2$<iterations>$<salt>$<hex digest>
+# 兼容早期 sha256 格式：<salt>$<digest>；以及默认名单里的明文密码。
+_HASH_PREFIX = "pbkdf2"
+
+
+def _hash_password(pw, salt=None, iterations=None):
+    """生成 PBKDF2 加盐哈希，返回带参数的存储串。"""
+    salt = salt or secrets.token_hex(16)
+    iterations = int(iterations or PBKDF2_ITERATIONS)
+    digest = hashlib.pbkdf2_hmac(
+        PBKDF2_ALGO, str(pw).encode("utf-8"), salt.encode("utf-8"), iterations
+    ).hex()
+    return f"{_HASH_PREFIX}${iterations}${salt}${digest}"
 
 
 def _verify_password(raw, stored):
+    """校验密码；兼容 PBKDF2 / 旧 sha256 / 明文三种存储格式。"""
+    stored = str(stored)
+    if stored.startswith(_HASH_PREFIX + "$"):
+        try:
+            _, iter_s, salt, digest = stored.split("$", 3)
+            iterations = int(iter_s)
+        except (ValueError, TypeError):
+            return False
+        got = hashlib.pbkdf2_hmac(
+            PBKDF2_ALGO, str(raw).encode("utf-8"), salt.encode("utf-8"), iterations
+        ).hex()
+        # 常量时间比较，避免时序侧信道
+        return secrets.compare_digest(got, digest)
     if "$" not in stored:
-        # 未哈希的历史用户，仅用于默认名单演示
-        return secrets.compare_digest(str(raw), str(stored))
+        # 默认名单里的明文密码，仅用于演示兜底
+        return secrets.compare_digest(str(raw), stored)
+    # 旧版格式：<salt>$<sha256(salt+pw)>
     salt, digest = stored.rsplit("$", 1)
     got = hashlib.sha256((salt + raw).encode("utf-8")).hexdigest()
-    # 常量时间比较，避免时序侧信道
     return secrets.compare_digest(got, digest)
 
 

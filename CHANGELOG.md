@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.4.22
+- fix(progress): 手动模式多阶段进度统一。原来课程(按门)/专题班(按门)/考试(按场)各阶段**各自从 0 开始上报**，课程学完 100% 后考试阶段又跌回 0%，用户看着像出错。新增 `_ManualProgress` 累加器把所有阶段折算到一个总分母，进度**单调递增、不回退**
+- refactor: 学时解析（约 380 行纯逻辑）从 `main.py` 抽到独立 `study_hours.py` 模块；`main` 通过 re-export 继续暴露同名符号，所有调用点与测试零改动。`main.py` 由 9223 行降至 8934 行
+- fix(mini_login): 密码哈希从 salted SHA-256 升级为 **PBKDF2-HMAC-SHA256（10 万次迭代）**，显著抬高离线爆破成本；同时兼容旧 sha256 格式与演示名单里的明文，老用户无需重置
+- fix(diag): 补关键路径留痕——用户名字读取、学时行/数值等待、报名状态读取、专题班列表容器等待失败都会写 `debug()`，不再静默误判。清理/关闭类的静默 except 保持不动
+
 ## 2.4.21
 - feat(login): 登录成功后显示**当前登录用户自己的姓名**（优先读页面用户盒子 `.ccb-user-box`，读不到退到 `localStorage.userName`），登录确认时会话切换提示也复用同一读取逻辑
 - feat(mini_login): 新增独立的可被其它 Web 调用的最简登录服务（`mini_login/`，Flask，`POST /api/login` 返回用户名+token、`GET /api/me`、`POST /api/register`），自带演示页与说明

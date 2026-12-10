@@ -383,3 +383,75 @@ class DebugLogIdentityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualProgressAccumulatorTests(unittest.TestCase):
+    """手动模式多阶段（课程/专题班/考试）进度统一，单调不回退。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from main import _ManualProgress
+        cls.acc_cls = _ManualProgress
+
+    def _make(self):
+        self.emitted = []
+        return self.acc_cls(lambda d: self.emitted.append(dict(d)))
+
+    def test_single_phase_counts_normally(self):
+        acc = self._make()
+        acc.set_total("course", 4)
+        for i in range(4):
+            acc.advance("course")
+        self.assertEqual(acc.total(), 4)
+        self.assertEqual(acc.done(), 4)
+        self.assertEqual(self.emitted[-1]["manual_done"], 4)
+        self.assertEqual(self.emitted[-1]["manual_total"], 4)
+
+    def test_two_phases_share_one_denominator(self):
+        """课程 3 门 + 考试 2 场 → 总分母 5，不各自归零。"""
+        acc = self._make()
+        acc.set_total("course", 3)
+        acc.advance("course")
+        acc.advance("course")
+        acc.advance("course")
+        self.assertEqual(acc.total(), 3)
+        acc.set_total("exam", 2)
+        self.assertEqual(acc.total(), 5, "考试阶段加入后分母应扩到 5")
+        acc.advance("exam")
+        acc.advance("exam")
+        self.assertEqual(acc.done(), 5)
+        self.assertEqual(self.emitted[-1]["manual_done"], 5)
+        self.assertEqual(self.emitted[-1]["manual_total"], 5)
+
+    def test_progress_is_monotonic(self):
+        """关键回归：原来课程学完 3/3 后考试阶段又从 0/2 开始，进度会假性回退。"""
+        acc = self._make()
+        acc.set_total("course", 3)
+        acc.advance("course")
+        acc.advance("course")
+        acc.advance("course")
+        acc.set_total("exam", 2)
+        acc.advance("exam")
+        acc.advance("exam")
+        done = [e["manual_done"] for e in self.emitted]
+        self.assertEqual(done, sorted(done), "已完成数必须单调不减: %r" % done)
+        totals = [e["manual_total"] for e in self.emitted]
+        self.assertEqual(totals, sorted(totals), "分母只能扩大不能缩小: %r" % totals)
+        self.assertEqual(self.emitted[-1]["manual_done"],
+                         self.emitted[-1]["manual_total"])
+
+    def test_workshop_phase_setting_is_idempotent(self):
+        """专题班阶段用置位而非累加，重复上报不会把 done 越加越大。"""
+        acc = self._make()
+        acc.set_total("workshop", 10)
+        acc._phase_done["workshop"] = 3
+        acc.report()
+        acc._phase_done["workshop"] = 3
+        acc.report()
+        self.assertEqual(acc.done(), 3)
+
+    def test_status_passthrough(self):
+        acc = self._make()
+        acc.set_total("exam", 1)
+        acc.report("正在考试")
+        self.assertEqual(self.emitted[-1]["manual_status"], "正在考试")

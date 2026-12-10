@@ -558,3 +558,41 @@ class StudyHoursDomParseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StudyHoursModuleExtractionTests(unittest.TestCase):
+    """学时解析已抽到独立 study_hours 模块。
+
+    锁定两点，防止以后被挪回去或调用点漏改：
+      1) 模块可独立导入（不依赖 main / Playwright）；
+      2) main 通过 re-export 继续暴露同名符号，既有调用点无需改动。
+    """
+
+    def test_module_imports_standalone(self):
+        import importlib
+        import sys
+        # 独立导入（不引入 main），确认没有隐式依赖
+        for name in ("study_hours",):
+            sys.modules.pop(name, None)
+        mod = importlib.import_module("study_hours")
+        self.assertTrue(hasattr(mod, "parse_study_hours_text"))
+        self.assertTrue(hasattr(mod, "parse_required_hours_text"))
+        self.assertTrue(hasattr(mod, "resolve_study_hours"))
+        self.assertTrue(hasattr(mod, "parse_study_hours_dom"))
+
+    def test_main_reexports_same_objects(self):
+        import main
+        import study_hours
+        for name in ("parse_study_hours_text", "parse_required_hours_text",
+                     "resolve_study_hours", "parse_study_hours_dom",
+                     "_hours_candidates", "_render_study_hours_dom_js"):
+            self.assertIs(getattr(main, name), getattr(study_hours, name),
+                          f"{name} 必须与模块内是同一个对象")
+
+    def test_main_debug_is_bridged_into_module(self):
+        import main
+        import study_hours
+        # main 启动时应把 debug 桥接进去，让抽取后的日志行为一致
+        self.assertTrue(callable(study_hours._debug_hook))
+        # 桥接函数不应抛异常
+        study_hours.debug("抽取后的调试日志")

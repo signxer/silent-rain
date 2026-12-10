@@ -110,6 +110,37 @@ class MiniLoginTests(unittest.TestCase):
         self.assertTrue(verify("test123", "test123"))
         self.assertFalse(verify("wrong", "test123"))
 
+    def test_password_uses_pbkdf2(self):
+        """新注册密码必须用 PBKDF2（带迭代次数的存储格式）。"""
+        h = self.app_module._hash_password("pw")
+        self.assertTrue(h.startswith("pbkdf2$"), h)
+        parts = h.split("$")
+        self.assertEqual(len(parts), 4)
+        self.assertGreaterEqual(int(parts[1]), 100_000, "迭代次数不能太低")
+        self.assertTrue(self.app_module._verify_password("pw", h))
+        self.assertFalse(self.app_module._verify_password("no", h))
+
+    def test_pbkdf2_salt_is_unique_per_user(self):
+        """盐必须随机：同一密码两次哈希不能相同。"""
+        h1 = self.app_module._hash_password("same")
+        h2 = self.app_module._hash_password("same")
+        self.assertNotEqual(h1, h2)
+
+    def test_verify_password_handles_legacy_sha256(self):
+        """兼容早期 <salt>$<sha256(salt+pw)> 格式，老用户不用重置密码。"""
+        import hashlib
+        salt, pw = "abcd1234", "oldpw"
+        legacy = f"{salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
+        verify = self.app_module._verify_password
+        self.assertTrue(verify(pw, legacy))
+        self.assertFalse(verify("wrong", legacy))
+
+    def test_malformed_hash_is_rejected(self):
+        """格式损坏的存储串不能抛异常，直接判为不通过。"""
+        verify = self.app_module._verify_password
+        self.assertFalse(verify("x", "pbkdf2$not-a-number$s$d"))
+        self.assertFalse(verify("x", "pbkdf2$"))
+
 
 if __name__ == "__main__":
     unittest.main()

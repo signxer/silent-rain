@@ -1070,158 +1070,22 @@ def _parse_exam_json(raw: str) -> Dict[int, Dict]:
 #      数值」「数值在中文之前」才算候选，从而剔除说明句里的数字。
 # 任一层拿到两个值即可；另一层用于补齐缺失的一列。
 
-STUDY_HOURS_CENTRAL_LABEL = "集中培训"
-STUDY_HOURS_ONLINE_LABEL = "网络自学"
-STUDY_HOURS_ROW_LABELS = ("今年已训", "今年已培训", "本年已训")
-# 「应训时长」行：每年应完成的学时要求（集中培训 / 网络自学各一列）
-STUDY_HOURS_REQUIRED_ROW_LABELS = ("应训时长", "应训学时", "应训标准")
-STUDY_HOURS_PREV_ROW_LABELS = STUDY_HOURS_REQUIRED_ROW_LABELS + ("集中培训学时",)
-STUDY_HOURS_ROW_END_LABELS = ("完成进度", "其中：基本培训", "其中:基本培训")
-# 文本兜底扫描时，区域再往后的结束标记（防止把指标说明里的数字算进来）
-STUDY_HOURS_TEXT_END_LABELS = STUDY_HOURS_ROW_END_LABELS + (
-    "学时指标", "培训项目", "我的必学")
+# 学时解析已抽到 study_hours 模块；这里继续暴露同名符号，调用点无需改动。
+from study_hours import (  # noqa: E402,F401
+    STUDY_HOURS_CENTRAL_LABEL, STUDY_HOURS_ONLINE_LABEL, STUDY_HOURS_ROW_LABELS,
+    STUDY_HOURS_REQUIRED_ROW_LABELS, STUDY_HOURS_PREV_ROW_LABELS,
+    STUDY_HOURS_ROW_END_LABELS, STUDY_HOURS_TEXT_END_LABELS,
+    _HOURS_STRICT_LINE_RE, _HOURS_TOKEN_RE, _HOURS_CJK_RE, _HOURS_VALUE_SELECTOR,
+    _STUDY_HOURS_DOM_JS, _STUDY_HOURS_DOM_JS_TEMPLATE, _render_study_hours_dom_js,
+    _hours_region_text, _hours_candidates, _required_region_text,
+    parse_required_hours_text, parse_study_hours_text, parse_study_hours_dom,
+    resolve_study_hours,
+)
+import study_hours as _study_hours_module
 
-_HOURS_STRICT_LINE_RE = re.compile(r'^\s*([0-9]+(?:\.[0-9]+)?)\s*(?:学时|小时)?\s*[>›»→]?\s*$')
-_HOURS_TOKEN_RE = re.compile(r'([0-9]+(?:\.[0-9]+)?)\s*(?:学时|小时)')
-_HOURS_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
-# Playwright 选择器：页面上出现「数字+学时/小时」即认为学时数据已绑定
-_HOURS_VALUE_SELECTOR = r"text=/[0-9]+(?:\.[0-9]+)?\s*(?:学时|小时)/"
+# 把 main 的 debug 桥接给 study_hours，保证抽取后的日志行为一致
+_study_hours_module._debug_hook = lambda m: debug(m)
 
-# 页面内取数：返回 {"central": float|None, "online": float|None, "debug": {...}}
-# __XXX__ 占位符由下方 json.dumps 注入，保证 JS 与 Python 用同一份标签常量。
-_STUDY_HOURS_DOM_JS_TEMPLATE = r"""
-() => {
-  const ROW_LABELS = __ROW_LABELS__;
-  const REQUIRED_ROW_LABELS = __REQUIRED_ROW_LABELS__;
-  const PREV_ROW_LABELS = __PREV_ROW_LABELS__;
-  const ROW_END_LABELS = __ROW_END_LABELS__;
-  const CENTRAL_LABEL = __CENTRAL_LABEL__;
-  const ONLINE_LABEL = __ONLINE_LABEL__;
-  const norm = (s) => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-  const VALUE_RE = /^([0-9]{1,7}(?:\.[0-9]{1,3})?)\s*(学时|小时)?\s*[>›»→]?$/;
-  const rect = (el) => {
-    const r = el.getBoundingClientRect();
-    return {x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom,
-            left: r.left, right: r.right, w: r.width, h: r.height};
-  };
-  const visible = (el) => {
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return false;
-    const st = window.getComputedStyle(el);
-    return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
-  };
-  const nodes = Array.from(document.querySelectorAll('body *'));
-  const texts = nodes.map((el) => norm(el.textContent));
-  // 标签允许带极短后缀（如「今年已训 ›」），但不能是整行拼接文本
-  const isLabel = (text, label) => text === label
-      || (text.length > label.length && text.length <= label.length + 2
-          && text.indexOf(label) === 0);
-  const pickLabel = (label, aboveY) => {
-    let best = null;
-    for (let i = 0; i < nodes.length; i++) {
-      if (!isLabel(texts[i], label)) continue;
-      if (!visible(nodes[i])) continue;
-      const c = rect(nodes[i]);
-      if (aboveY !== undefined && aboveY !== null && c.y >= aboveY) continue;
-      // 同名嵌套节点取最靠下的那个（离目标行最近）
-      if (!best || c.y > best.y) best = c;
-    }
-    return best;
-  };
-  // 读取「某一行」在两个列上的数值。应训时长行与今年已训行共用同一套
-  // 行/列定位逻辑，避免两处各写一份、各自漂移。
-  const readRow = (labels, prevLabels, endLabels) => {
-    const info = {central: null, online: null, debug: {}};
-    // 1) 行标签
-    let rowLabel = null, rowName = null;
-    for (const name of labels) {
-      rowLabel = pickLabel(name, null);
-      if (rowLabel) { rowName = name; break; }
-    }
-    if (!rowLabel) { info.debug.error = 'no-row-label'; return info; }
-    info.debug.row = rowName;
-    // 2) 列头：位于行标签上方、离得最近的那组
-    const centralHeader = pickLabel(CENTRAL_LABEL, rowLabel.y);
-    const onlineHeader = pickLabel(ONLINE_LABEL, rowLabel.y);
-    if (!centralHeader || !onlineHeader) { info.debug.error = 'no-column-header'; return info; }
-    // 3) 行范围：上边界取「上一行标签」与本行的中点（避免吃进上一行的数值）；
-    //    本行就是第一行数据（没有上一行标签）时，用列头底边当上边界。
-    let prevLabelY = null;
-    for (const name of prevLabels) {
-      for (let i = 0; i < nodes.length; i++) {
-        if (!isLabel(texts[i], name) || !visible(nodes[i])) continue;
-        const c = rect(nodes[i]);
-        if (c.y >= rowLabel.y - 4) continue;
-        if (prevLabelY === null || c.y > prevLabelY) prevLabelY = c.y;
-      }
-    }
-    const halfRow = rowLabel.h / 2;
-    let rowTop;
-    if (prevLabels.length === 0) {
-      rowTop = Math.min(centralHeader.bottom, onlineHeader.bottom) + 2;
-    } else if (prevLabelY === null) {
-      rowTop = rowLabel.y - Math.max(halfRow, 8);
-    } else {
-      rowTop = Math.max((prevLabelY + rowLabel.y) / 2, rowLabel.y - halfRow - 4);
-    }
-    let rowBottom = rowLabel.bottom + 140;
-    for (const name of endLabels) {
-      let below = null;
-      for (let i = 0; i < nodes.length; i++) {
-        if (!isLabel(texts[i], name) || !visible(nodes[i])) continue;
-        const c = rect(nodes[i]);
-        if (c.y <= rowLabel.y + 4) continue;
-        if (!below || c.y < below.y) below = c;
-      }
-      if (below) { rowBottom = Math.min(rowBottom, below.top); break; }
-    }
-    // 4) 行内数值节点（整段文本就是一个数字[+学时]）
-    const values = [];
-    for (let i = 0; i < nodes.length; i++) {
-      const t = texts[i];
-      if (!t) continue;
-      const m = VALUE_RE.exec(t);
-      if (!m) continue;
-      if (!visible(nodes[i])) continue;
-      const c = rect(nodes[i]);
-      if (c.y < rowTop || c.y > rowBottom) continue;
-      const num = parseFloat(m[1]);
-      if (!isFinite(num)) continue;
-      values.push({num: num, unit: !!m[2], x: c.x, y: c.y, text: t, area: c.w * c.h});
-    }
-    info.debug.rowTop = Math.round(rowTop);
-    info.debug.rowBottom = Math.round(rowBottom);
-    info.debug.candidates = values.map((v) => ({t: v.text, x: Math.round(v.x), y: Math.round(v.y)}));
-    info.debug.headers = {central: Math.round(centralHeader.x), online: Math.round(onlineHeader.x)};
-    // 5) 按列归属；同列优先「带学时单位」、其次离本行中线最近、再其次面积最小
-    const pickColumn = (header, other) => {
-      const pool = values.filter((v) => Math.abs(v.x - header.x) <= Math.abs(v.x - other.x));
-      if (!pool.length) return null;
-      pool.sort((a, b) => (b.unit - a.unit)
-          || (Math.abs(a.y - rowLabel.y) - Math.abs(b.y - rowLabel.y))
-          || (a.area - b.area));
-      return pool[0];
-    };
-    const c = pickColumn(centralHeader, onlineHeader);
-    const o = pickColumn(onlineHeader, centralHeader);
-    if (c) info.central = c.num;
-    if (o) info.online = o.num;
-    info.debug.picked = {central: c ? c.text : null, online: o ? o.text : null};
-    return info;
-  };
-
-  // 今年已训（上一行是应训时长）/ 应训时长（位于列头下方第一行）
-  const actual = readRow(ROW_LABELS, PREV_ROW_LABELS, ROW_END_LABELS);
-  const required = readRow(REQUIRED_ROW_LABELS, [], ROW_LABELS);
-  return {
-    central: actual.central,
-    online: actual.online,
-    required_central: required.central,
-    required_online: required.online,
-    debug: {actual: actual.debug, required: required.debug},
-  };
-}
-"""
 
 
 def _uuids_from_json_text(text: str, exclude_id: str = "") -> List[str]:
@@ -1326,6 +1190,42 @@ WORKSHOP_COURSE_TABLE_JS = r"""() => {
             }"""
 
 
+class _ManualProgress:
+    """手动模式的统一进度累加器。
+
+    手动模式可能同时包含「课程/专题班（按门）」与「考试（按场）」两类工作项，
+    原来是各阶段各自上报 0..N，导致进度先涨到 100% 再跌回 0 —— 用户看着像出错。
+    这里把所有阶段折算到一个总分母上，各阶段只上报自己的"已完成偏移量"，
+    进度因此单调递增、不会回退。
+    """
+
+    def __init__(self, emit, phase_total: dict = None):
+        self._emit = emit
+        self._done = 0                 # 已完成的工作项总数
+        self._phase_done = {}          # {阶段名: 已完成}
+        self._phase_total = dict(phase_total or {})
+
+    def set_total(self, phase: str, total: int):
+        self._phase_total[phase] = max(0, int(total))
+
+    def total(self) -> int:
+        return sum(self._phase_total.values())
+
+    def done(self) -> int:
+        return sum(self._phase_done.values())
+
+    def advance(self, phase: str, n: int = 1, status: str = ""):
+        self._phase_done[phase] = self._phase_done.get(phase, 0) + max(0, int(n))
+        total = self.total()
+        if status:
+            self._emit(_manual_progress_payload(self.done(), total, status))
+        else:
+            self._emit(_manual_progress_payload(self.done(), total))
+
+    def report(self, status: str = ""):
+        self._emit(_manual_progress_payload(self.done(), self.total(), status))
+
+
 def _manual_progress_payload(done: int, total: int, status: str = "") -> dict:
     """手动模式的「总体进度」载荷：已完成工作项 / 总工作项。
 
@@ -1338,235 +1238,6 @@ def _manual_progress_payload(done: int, total: int, status: str = "") -> dict:
     return payload
 
 
-def _render_study_hours_dom_js() -> str:
-    """把 Python 侧的标签常量注入 JS 模板（json.dumps 保证转义安全）。"""
-    js = _STUDY_HOURS_DOM_JS_TEMPLATE
-    replacements = {
-        "__ROW_LABELS__": list(STUDY_HOURS_ROW_LABELS),
-        "__REQUIRED_ROW_LABELS__": list(STUDY_HOURS_REQUIRED_ROW_LABELS),
-        "__PREV_ROW_LABELS__": list(STUDY_HOURS_PREV_ROW_LABELS),
-        "__ROW_END_LABELS__": list(STUDY_HOURS_ROW_END_LABELS),
-        "__CENTRAL_LABEL__": STUDY_HOURS_CENTRAL_LABEL,
-        "__ONLINE_LABEL__": STUDY_HOURS_ONLINE_LABEL,
-    }
-    for placeholder, value in replacements.items():
-        js = js.replace(placeholder, json.dumps(value, ensure_ascii=False))
-    return js
-
-
-_STUDY_HOURS_DOM_JS = _render_study_hours_dom_js()
-
-
-def _hours_region_text(text: str) -> str:
-    """截取「今年已训」所在行的文本区域（到下一行标签为止）。"""
-    if not text:
-        return ""
-    start, start_len = -1, 0
-    for label in STUDY_HOURS_ROW_LABELS:
-        idx = text.find(label)
-        if idx >= 0 and (start < 0 or idx < start):
-            start, start_len = idx, len(label)
-    if start < 0:
-        return ""
-    region = text[start + start_len:]
-    end = len(region)
-    for label in STUDY_HOURS_TEXT_END_LABELS:
-        idx = region.find(label)
-        if idx >= 0:
-            end = min(end, idx)
-    return region[:end]
-
-
-def _hours_candidates(region: str) -> list:
-    """把区域文本拆成候选学时，按出现顺序返回 [(score, value)]。
-
-    评分（越高越可信）：
-      3 = 整格只有「数字(+学时)(+箭头)」
-      2 = 整格不含中文（纯数值格）
-      1 = 数字出现在本格中文之前（如「848.05学时 2023年以来…」）
-      0 = 数字前面已经有中文（说明文字，如「2023年以来已学习848.05学时」）→ 丢弃
-
-    表格布局下 inner_text 会用 \\t 分隔同一行的单元格（「今年已训\\t848.05 学时」），
-    所以按「单元格」而不是「整行」评分，否则标签会把同一格的数值一起拖下水。
-    """
-    out = []
-    for raw_line in region.splitlines():
-        line = raw_line.replace('\u00a0', ' ')
-        for raw_cell in line.split('\t'):
-            cell = raw_cell.strip()
-            if not cell:
-                continue
-            m = _HOURS_STRICT_LINE_RE.match(cell)
-            if m:
-                try:
-                    out.append((3, float(m.group(1))))
-                except ValueError:
-                    pass
-                continue
-            has_cjk = bool(_HOURS_CJK_RE.search(cell))
-            if not has_cjk:
-                for m in _HOURS_TOKEN_RE.finditer(cell):
-                    try:
-                        out.append((2, float(m.group(1))))
-                    except ValueError:
-                        pass
-                continue
-            for m in _HOURS_TOKEN_RE.finditer(cell):
-                prefix = cell[:m.start()]
-                # 数字紧跟在中文/说明文字后面 → 说明句，不算学时
-                if _HOURS_CJK_RE.search(prefix):
-                    continue
-                try:
-                    out.append((1, float(m.group(1))))
-                except ValueError:
-                    pass
-    return out
-
-
-def _required_region_text(text: str) -> str:
-    """截取「应训时长」所在行的文本区域（到今年已训/下一段为止）。"""
-    if not text:
-        return ""
-    start, start_len = -1, 0
-    for label in STUDY_HOURS_REQUIRED_ROW_LABELS:
-        idx = text.find(label)
-        if idx >= 0 and (start < 0 or idx < start):
-            start, start_len = idx, len(label)
-    if start < 0:
-        return ""
-    region = text[start + start_len:]
-    end = len(region)
-    for label in STUDY_HOURS_ROW_LABELS + STUDY_HOURS_TEXT_END_LABELS:
-        idx = region.find(label)
-        if idx >= 0:
-            end = min(end, idx)
-    return region[:end]
-
-
-def parse_required_hours_text(text: str) -> Dict[str, Optional[float]]:
-    """解析「应训时长」行的集中培训 / 网络自学应完成学时（文本兜底层）。
-
-    这一行是要求值，格式比「今年已训」规整：常见是
-    「每年应完成 / 90学时 / 每年应完成 / 50学时」，也可能挤成一行
-    「每年应完成 90 学时」或表格里的「应训时长\\t每年应完成\\n90 学时\\t…」。
-    所以先取「整格就是数值」的候选，凑不齐两个再按出现顺序放宽。
-    """
-    result: Dict[str, Optional[float]] = {"required_central": None, "required_online": None}
-    region = _required_region_text(text or "")
-    if not region:
-        return result
-    candidates = []          # 按出现顺序的 (是否整格纯数值, 数值)
-    for raw_line in region.splitlines():
-        line = raw_line.replace('\u00a0', ' ')
-        for raw_cell in line.split('\t'):
-            cell = raw_cell.strip()
-            if not cell:
-                continue
-            m = _HOURS_STRICT_LINE_RE.match(cell)
-            if m:
-                try:
-                    candidates.append((True, float(m.group(1))))
-                except ValueError:
-                    pass
-                continue
-            # 「每年应完成 90 学时」这类标签+数值同格也接受
-            for token in _HOURS_TOKEN_RE.finditer(cell):
-                try:
-                    candidates.append((False, float(token.group(1))))
-                except ValueError:
-                    pass
-    strict = [value for is_strict, value in candidates if is_strict]
-    values = strict if len(strict) >= 2 else [value for _is_strict, value in candidates]
-    debug(f"应训时长候选: {candidates} -> {values}")
-    if values:
-        result["required_central"] = values[0]
-    if len(values) >= 2:
-        result["required_online"] = values[1]
-    return result
-
-
-def parse_study_hours_text(text: str) -> Dict[str, Optional[float]]:
-    """从学习中心页面文本解析 集中培训 / 网络自学 学时（文本兜底层）。"""
-    result: Dict[str, Optional[float]] = {"central": None, "online": None}
-    if not text:
-        return result
-    region = _hours_region_text(text)
-    if region:
-        candidates = _hours_candidates(region)
-        debug(f"[今年已训]行候选: {candidates}")
-        values = [value for _score, value in candidates]
-        if values:
-            result["central"] = values[0]
-            if len(values) >= 2:
-                result["online"] = values[1]
-            return result
-        debug("学习中心[今年已训]行未解析出学时，退化为全文扫描")
-    # 兜底：没有行标签时按「应完成X, 应完成Y, 已训A, 已训B」的字段顺序取
-    full = [value for _score, value in _hours_candidates(text)]
-    debug(f"学时全文字段: {full}")
-    if len(full) >= 4:
-        result["central"], result["online"] = full[2], full[3]
-    elif len(full) >= 2:
-        result["central"], result["online"] = full[0], full[1]
-    elif len(full) == 1:
-        result["central"] = full[0]
-    return result
-
-
-def parse_study_hours_dom(dom: Optional[dict]) -> Dict[str, Optional[float]]:
-    """把页面 JS 的结构化解析结果规整成 {central, online, required_central, required_online}。"""
-    result: Dict[str, Optional[float]] = {"central": None, "online": None,
-                                          "required_central": None, "required_online": None,
-                                          "debug": None}
-    if not isinstance(dom, dict):
-        return result
-    result["debug"] = dom.get("debug")
-    for key in ("central", "online", "required_central", "required_online"):
-        raw = dom.get(key)
-        if raw is None:
-            continue
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if value >= 0:
-            result[key] = value
-    return result
-
-
-def resolve_study_hours(dom: Optional[dict], text: str) -> Dict[str, object]:
-    """合并 DOM 结构化解析与文本兜底解析，返回最终学时。
-
-    central/online 是今年已训，required_central/required_online 是应训时长
-    （自动识别目标模式用它当学习目标）。source 只描述今年已训的来源。
-    """
-    structured = parse_study_hours_dom(dom)
-    central, online = structured["central"], structured["online"]
-    required_central = structured["required_central"]
-    required_online = structured["required_online"]
-    had_dom = central is not None or online is not None
-    if central is not None and online is not None:
-        source = "dom"
-    else:
-        fallback = parse_study_hours_text(text)
-        if central is None:
-            central = fallback["central"]
-        if online is None:
-            online = fallback["online"]
-        source = "dom+text" if (had_dom and (central is not None or online is not None)) else "text"
-    if required_central is None or required_online is None:
-        required = parse_required_hours_text(text)
-        if required_central is None:
-            required_central = required["required_central"]
-        if required_online is None:
-            required_online = required["required_online"]
-    central = 0.0 if central is None else float(central)
-    online = 0.0 if online is None else float(online)
-    required_central = 0.0 if required_central is None else float(required_central)
-    required_online = 0.0 if required_online is None else float(required_online)
-    return {"central": central, "online": online, "total": central + online,
-            "required_central": required_central, "required_online": required_online,
-            "source": source, "debug": structured["debug"]}
 
 
 class AutoLearner:
@@ -2577,8 +2248,9 @@ class AutoLearner:
         name = ""
         try:
             name = await page.locator(".ccb-user-box").inner_text(timeout=2000)
-        except Exception:
-            pass
+        except Exception as e:
+            # 读不到不代表失败（可能还没渲染），但要留痕，否则"没显示用户名"查不出原因
+            debug(f"当前用户名: 用户盒子读取失败 {type(e).__name__}")
         if not name or not name.strip():
             try:
                 name = await page.evaluate("() => localStorage.getItem('userName') || ''")
@@ -2596,7 +2268,9 @@ class AutoLearner:
             # await page.wait_for_selector(".workshop-content-list", timeout=10000)
             try:
                 await page.wait_for_selector(".workshop-content-list", timeout=10000)
-            except:
+            except Exception as e:
+                debug(f"专题班列表容器未在超时内出现（{type(e).__name__}），"
+                      f"继续尝试其他 DOM 结构")
                 pass
             
             # 方法1：从 workshop-content-list 中提取卡片
@@ -2626,8 +2300,9 @@ class AutoLearner:
                     try:
                         status_el = card.locator(".border-ing, .border-end")
                         enroll_status = await status_el.inner_text(timeout=2000)
-                    except:
-                        pass
+                    except Exception as e:
+                        # 读不到报名状态时无法判"报名截止"，可能导致白跑一趟
+                        debug(f"报名状态读取失败 {type(e).__name__}（按未截止处理）")
 
                     # 报名已结束，直接跳过
                     if "已结束" in enroll_status or "报名截止" in enroll_status:
@@ -5126,12 +4801,15 @@ class AutoLearner:
             try:
                 await _page.wait_for_selector(
                     f"text={STUDY_HOURS_ROW_LABELS[0]}", timeout=6000)
-            except Exception:
-                pass
+            except Exception as e:
+                # 「今年已训」行没出现：后续解析可能拿不到数，留痕便于排查
+                debug(f"学时解析: 「{STUDY_HOURS_ROW_LABELS[0]}」行未在超时内出现"
+                      f"（{type(e).__name__}），继续按文本兜底")
             try:
                 await _page.wait_for_selector(_HOURS_VALUE_SELECTOR, timeout=6000)
-            except Exception:
-                pass
+            except Exception as e:
+                debug(f"学时解析: 学时数值未在超时内绑定（{type(e).__name__}）"
+                      f"，继续按已有 DOM 解析")
             await _page.wait_for_timeout(700)
             text = await _page.locator("body").inner_text(timeout=5000)
             # DOM 结构化解析必须在页面关闭前完成
@@ -6757,7 +6435,8 @@ class AutoLearner:
                                       progress_callback=None, hours_callback=None, log_callback=None,
                                       report_item_progress: bool = False,
                                       total_ref: Optional[List[int]] = None,
-                                      producer=None):
+                                      producer=None,
+                                      manual_acc: "_ManualProgress" = None):
         """全局课程队列：所有 worker 跨专题班并发消费，自动标记已完成专题班
         fetch_more_callback: async callable(queue) -> int，队列空时调用，往queue里加新任务，返回新增数
         progress_callback: callable(data_dict) - Textual进度更新回调
@@ -6939,6 +6618,17 @@ class AutoLearner:
 
         def report_items(status=""):
             """手动模式：把已处理课程数当总体进度上报（成功与失败都算处理过）。"""
+            if manual_acc is not None:
+                # 接入统一累加器：专题班的"门"折算进总分母，进度不回退
+                try:
+                    manual_acc.set_total("workshop", total_ref[0])
+                    manual_acc._phase_done["workshop"] = max(
+                        manual_acc._phase_done.get("workshop", 0),
+                        completed_count[0] + failed[0])
+                    manual_acc.report(status)
+                except Exception:
+                    pass
+                return
             if not report_item_progress or not progress_callback:
                 return
             try:
@@ -8241,11 +7931,14 @@ class AutoLearner:
                   f"gate={gate}")
         return workshop_ids
 
-    async def _learn_exam_urls(self, exam_urls: List[str], _log, _progress) -> Dict:
+    async def _learn_exam_urls(self, exam_urls: List[str], _log, _progress,
+                               manual: "_ManualProgress" = None) -> Dict:
         """手动模式：直接打开考试链接参加考试。
 
         与训练营课程页里发现的考试共用 `_solve_exam_tasks`，
         因此自动答题、重考询问、成绩判定的逻辑完全一致。
+
+        manual: 传入统一进度累加器时，按"场"折算到总进度里（不回退）。
         """
         tasks = []
         for url in exam_urls:
@@ -8270,24 +7963,39 @@ class AutoLearner:
 
         _log(f"\n开始考试：{total} 场（自动答题）", "bold blue")
         debug(f"手动模式考试URL: {total} 场")
-        _progress(_manual_progress_payload(0, total, "正在考试"))
+        if manual is not None:
+            manual.set_total("exam", total)
+            manual.report("正在考试")
+        else:
+            _progress(_manual_progress_payload(0, total, "正在考试"))
         stats = await self._solve_exam_tasks(tasks, 0, _log)
         done = (stats.get("passed", 0) + stats.get("failed", 0)
                 + stats.get("skipped", 0) + stats.get("errors", 0))
-        _progress(_manual_progress_payload(
-            done, total,
-            f"考试 通过{stats.get('passed', 0)} 未通过{stats.get('failed', 0)}"))
+        summary = f"考试 通过{stats.get('passed', 0)} 未通过{stats.get('failed', 0)}"
+        if manual is not None:
+            # 直接把该阶段的完成数置为实际处理数（幂等，避免重复累加）
+            manual._phase_done["exam"] = max(manual._phase_done.get("exam", 0), done)
+            manual.report(summary)
+        else:
+            _progress(_manual_progress_payload(done, total, summary))
         return stats
 
     async def _learn_course_urls(self, urls: List[Union[str, Dict]], workers: int,
-                                 _log, _progress, _hours):
-        """手动模式：直接打开课程详情URL学习（无需专题班）"""
+                                 _log, _progress, _hours, manual: "_ManualProgress" = None):
+        """手动模式：直接打开课程详情URL学习（无需专题班）
+
+        manual: 传入统一进度累加器时，按"门"折算到总进度里（不回退）。
+        """
         nw = min(workers, len(urls))
         _log(f"共 {len(urls)} 个课程URL待学习，使用 {nw} 个线程", "blue")
         # 手动模式的总体进度：一个 URL 学完（成功/失败/需人工）算一项
         manual_total = len(urls)
         manual_done = [0]
-        _progress(_manual_progress_payload(0, manual_total, "准备中"))
+        if manual is not None:
+            manual.set_total("course", manual_total)
+            manual.report("准备中")
+        else:
+            _progress(_manual_progress_payload(0, manual_total, "准备中"))
 
         def format_eta(seconds):
             """格式化课程剩余时间，供训练营进度回调显示。"""
@@ -8444,7 +8152,12 @@ class AutoLearner:
                 # 这一项不论是学完、失败还是需人工，都算处理过，推进总进度。
                 # （目标达成会 raise 提前跳出，不会走到这里。）
                 manual_done[0] += 1
-                _progress(_manual_progress_payload(manual_done[0], manual_total))
+                if manual is not None:
+                    manual._phase_done["course"] = max(
+                        manual._phase_done.get("course", 0), manual_done[0])
+                    manual.report()
+                else:
+                    _progress(_manual_progress_payload(manual_done[0], manual_total))
 
         tasks = []
         for wid in range(nw):
@@ -8462,7 +8175,10 @@ class AutoLearner:
                 pass
         finally:
             if self._stop_event.is_set() and manual_done[0] < manual_total:
-                _progress(_manual_progress_payload(manual_done[0], manual_total, "已停止"))
+                if manual is not None:
+                    manual.report("已停止")
+                else:
+                    _progress(_manual_progress_payload(manual_done[0], manual_total, "已停止"))
 
     async def learn_from_urls(self, urls: List[str], workers: int = 1,
                                progress_callback=None, hours_callback=None, log_callback=None):
@@ -8473,6 +8189,8 @@ class AutoLearner:
 
         # 手动模式没有学时目标，总进度按「要学的东西学完了多少」来报。
         # 总数要等采集完才知道，先给一个"准备中"，让界面立刻有反馈。
+        # 统一累加器：课程(门)+考试(场)折算到一个总分母，进度单调不回退。
+        manual = _ManualProgress(_progress)
         _progress(_manual_progress_payload(0, 0, "准备中"))
 
         page = self.pages[0]
@@ -8562,12 +8280,13 @@ class AutoLearner:
                     # 详情页采集到的标题比单独粘贴课程路由更完整。
                     deduplicated_urls[course_url_indexes[url]] = task
             debug(f"手动模式课程URL开始学习: {len(deduplicated_urls)} 个")
-            await self._learn_course_urls(deduplicated_urls, workers, _log, _progress, _hours)
+            await self._learn_course_urls(deduplicated_urls, workers, _log, _progress,
+                                          _hours, manual)
 
         # 考试链接：与训练营课程页里的考试走完全相同的逻辑
         # （读题 → 问 DeepSeek → 回填提交 → 读成绩 → 未通过时询问是否重考）
         if exam_urls:
-            await self._learn_exam_urls(exam_urls, _log, _progress)
+            await self._learn_exam_urls(exam_urls, _log, _progress, manual)
 
         if not workshop_ids:
             if not course_urls and not exam_urls:
@@ -8707,7 +8426,7 @@ class AutoLearner:
             await self.parallel_learn_courses(
                 all_tasks, ws_locks, None, _progress, _hours, _log,
                 report_item_progress=True, total_ref=total_counter,
-                producer=collect_rest,
+                producer=collect_rest, manual_acc=manual,
             )
         finally:
             await self._close_collection_page(page, collect_page)
