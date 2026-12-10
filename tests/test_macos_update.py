@@ -159,11 +159,11 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertFalse(needs)
         self.assertEqual(urls, {})
 
-    def test_check_for_update_survives_empty_feed(self):
+    def test_empty_feed_is_reported_as_failure_not_up_to_date(self):
+        """空清单（网络/镜像全失败）必须抛异常，不能谎报"已是最新"。"""
         with patch("gui.fetch_releases_json", return_value=None):
-            latest, needs, _notes, urls = gui.check_for_update()
-        self.assertEqual(latest, gui.CURRENT_VERSION)
-        self.assertFalse(needs)
+            with self.assertRaises(RuntimeError):
+                gui.check_for_update()
 
 
 class MacOSUpdateHelperTests(unittest.TestCase):
@@ -445,3 +445,72 @@ class MacOSQuitBeforeInstallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateCheckFailureTests(unittest.TestCase):
+    """关键回归：拉取失败不能被当成"已是最新版本"。
+
+    实测症状：装着 2.4.23、线上已是 2.4.24，界面却一直显示"已是最新版本"。
+    根因是所有 GitHub 源都不可达时，check_for_update 原实现返回
+    (CURRENT_VERSION, False, ...)，界面据此显示"已是最新"。
+    """
+
+    def test_network_failure_raises_instead_of_claiming_up_to_date(self):
+        def boom(url):
+            raise OSError("network unreachable")
+        with patch.object(gui, "fetch_releases_json", return_value=None):
+            with self.assertRaises(RuntimeError):
+                gui.check_for_update()
+
+    def test_newer_version_is_reported(self):
+        feed = {"tag": "v9.9.9", "notes": "x",
+                "assets": [{"name": "macOS", "file": "M.pkg", "size": 1}]}
+        with patch.object(gui, "fetch_releases_json", return_value=feed):
+            latest, needs, notes, urls = gui.check_for_update()
+        self.assertEqual(latest, "9.9.9")
+        self.assertTrue(needs)
+        self.assertIn("macOS", urls)
+
+    def test_same_version_is_up_to_date(self):
+        """线上版本不高于当前版本时，才允许报告"无需更新"。"""
+        feed = {"tag": f"v{gui.CURRENT_VERSION}", "notes": "", "assets": []}
+        with patch.object(gui, "fetch_releases_json", return_value=feed):
+            latest, needs, _n, _u = gui.check_for_update()
+        self.assertFalse(needs)
+
+    def test_manual_check_emits_error_not_up_to_date(self):
+        """手动检查失败只能发 fail 信号，不能再发"无需更新"的结果。"""
+        import inspect
+        src = inspect.getsource(gui.DashboardScreen._check_update_manual)
+        self.assertIn("update_check_fail_signal", src)
+        self.assertNotIn('emit((CURRENT_VERSION, False, "", {}))', src)
+
+    def test_auto_check_failure_is_silent_but_logged(self):
+        import inspect
+        src = inspect.getsource(gui.MainWindow._check_update)
+        self.assertNotIn('emit((CURRENT_VERSION, False, "", {}))', src)
+        self.assertIn("debug(", src)
+
+
+class MacOSNativeStyleTests(unittest.TestCase):
+    """macOS 必须保留原生窗口风格，否则红绿灯与 Liquid Glass 外观不一致。"""
+
+    def test_no_forced_windows_style_on_darwin(self):
+        import inspect
+        src = inspect.getsource(gui._main)
+        # macOS 分支不能 setStyle("Windows")
+        darwin_branch = src[src.index('platform.system() == "Darwin"'):]
+        darwin_branch = darwin_branch[:darwin_branch.index("else:")]
+        self.assertNotIn('setStyle("Windows")', darwin_branch,
+                         "macOS 分支不得强制 Windows 风格（会破坏原生红绿灯）")
+
+    def test_windows_still_uses_windows_style(self):
+        import inspect
+        src = inspect.getsource(gui._main)
+        self.assertIn('setStyle("Windows")', src)
+
+    def test_lets_titlebar_follow_system_appearance(self):
+        import inspect
+        src = inspect.getsource(gui._main)
+        self.assertIn("setColorScheme", src,
+                      "应放开配色方案让标题栏跟随系统浅色/深色")

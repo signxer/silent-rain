@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.4.25
+- fix(update): **修复"明明有新版本却说已是最新"**。原实现里拉取更新清单失败时返回 `(CURRENT_VERSION, False, ...)`，界面据此显示"已是最新版本"——把**网络失败**错误地表达成**无需更新**（国内网络下所有 GitHub 源不可达时会一直误报）。现在 `check_for_update` 失败时抛异常：
+  - 手动检查 → 明确提示「检查失败」并给出原因，可重试
+  - 自动检查 → 静默不打扰，但失败原因写入调试日志
+- fix(ui): **macOS 保留原生窗口风格**。原来对所有平台都 `app.setStyle("Windows")`，导致标题栏红绿灯被 Qt 按 Windows 风格重绘，与 macOS 26/27 的 Liquid Glass 外观不一致。现在 macOS 下不强制风格，红绿灯与标题栏交给系统原生绘制，并放开配色方案让标题栏跟随系统浅色/深色
+- 说明：窗口从未自绘红绿灯，一直是 QMainWindow 原生框架；本次是去掉强制跨平台风格
+
 ## 2.4.24
 - feat(icon): 按 **macOS 26/27 (Liquid Glass)** 规范重做应用图标 —— 保留原有「蓝青双色翻开的书」造型，套入超椭圆（squircle）圆角容器（圆角半径 = 画布 22.37%，Apple 标准轮廓），加顶部玻璃高光与内描边
 - fix(icon): **Finder 里显示灰底默认图标** —— 构建脚本只把 `icon.png` 拷进 `Contents/Resources`，而 Info.plist 的 `CFBundleIconFile` 指向 `icon`，macOS 会去找 `.icns` 却找不到。现在同时把 `icon.icns` 放进 Resources

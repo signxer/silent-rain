@@ -652,20 +652,29 @@ def fetch_releases_json(candidates=None, opener=None):
 
 
 def check_for_update():
-    """检查是否有新版本，返回 (最新版本号, 是否需要更新, 更新日志, 下载URL)"""
+    """检查是否有新版本，返回 (最新版本号, 是否需要更新, 更新日志, 下载URL)。
+
+    注意：**拉取失败**（网络不通/全部镜像失败）与**确实已是最新**是两种
+    完全不同的状态。原实现把失败也返回 (CURRENT_VERSION, False)，界面于是
+    显示「已是最新版本」—— 用户看到的是错误信息（实测国内网络下所有
+    GitHub 源都不可达时会一直说"已是最新"）。失败时改抛异常，由调用方
+    区分展示。
+    """
     data = fetch_releases_json()
-    if data:
-        latest = str(data.get("tag", "")).lstrip("v")
-        notes = data.get("notes", "")
-        download_urls = {}
-        for asset in data.get("assets", []):
-            name = asset.get("name", "")
-            fname = asset.get("file", "")
-            if fname:
-                download_urls[name] = f"https://github.com/{REPO_NAME}/releases/download/{data.get('tag', '')}/{fname}"
-        # 数字比较：仅当线上版本严格更新才提示（避免 dev 版本被提示降级）
-        if latest and _ver_tuple(latest) > _ver_tuple(CURRENT_VERSION):
-            return latest, True, notes, download_urls
+    if not data:
+        # 所有候选源都没拿到清单：这是"检查失败"，不是"已是最新"
+        raise RuntimeError("无法获取更新清单（网络不可达或镜像均失败）")
+    latest = str(data.get("tag", "")).lstrip("v")
+    notes = data.get("notes", "")
+    download_urls = {}
+    for asset in data.get("assets", []):
+        name = asset.get("name", "")
+        fname = asset.get("file", "")
+        if fname:
+            download_urls[name] = f"https://github.com/{REPO_NAME}/releases/download/{data.get('tag', '')}/{fname}"
+    # 数字比较：仅当线上版本严格更新才提示（避免 dev 版本被提示降级）
+    if latest and _ver_tuple(latest) > _ver_tuple(CURRENT_VERSION):
+        return latest, True, notes, download_urls
     return CURRENT_VERSION, False, "", {}
 
 
@@ -4355,8 +4364,9 @@ class DashboardScreen(QWidget):
             try:
                 self.update_check_signal.emit(check_for_update())
             except Exception as e:
-                self.update_check_signal.emit((CURRENT_VERSION, False, "", {}))
-                self.update_check_fail_signal.emit(str(e))
+                # 检查失败 ≠ 已是最新：只发失败信号，不要发"无需更新"的结果，
+                # 否则界面会显示"已是最新版本"误导用户（国内网络常见）。
+                self.update_check_fail_signal.emit(str(e) or "检查更新失败")
         threading.Thread(target=_run, daemon=True).start()
 
     def _on_update_check_result(self, result):
@@ -5084,12 +5094,16 @@ class MainWindow(_BaseWindow):
             item.setIcon(FIF.FLAG)
 
     def _check_update(self):
-        """检查是否有新版本（后台线程，避免阻塞GUI）"""
+        """检查是否有新版本（后台线程，避免阻塞GUI）。
+
+        拉取失败时保持静默（不打扰用户），但**绝不** emit "无需更新"，
+        否则界面会误显示"已是最新版本"。失败原因写入调试日志。
+        """
         def _run():
             try:
                 self.update_check_signal.emit(check_for_update())
-            except Exception:
-                pass
+            except Exception as e:
+                debug(f"自动检查更新失败: {type(e).__name__}: {e}")
         threading.Thread(target=_run, daemon=True).start()
 
     def _on_update_result(self, result):
@@ -5728,7 +5742,18 @@ def _main():
     # 全局字体和青黛主题；具体主题会在读取配置后再次应用。
     app.setStyleSheet(f"* {{ font-family: '{font_family}'; }}")
 
-    app.setStyle("Windows")
+    # 样式：Windows 上沿用 "Windows" 风格保持既有观感；macOS 上必须保留
+    # **原生**风格 —— 一旦 setStyle("Windows")，标题栏红绿灯会被 Qt 按
+    # Windows 风格重绘，与 macOS 26/27 的 Liquid Glass 外观不一致。
+    # macOS 下不调用 setStyle，红绿灯与标题栏交给系统原生绘制。
+    if platform.system() == "Darwin":
+        try:
+            # Qt 6.5+：不锁定配色方案，让标题栏跟随系统浅色/深色/液态玻璃
+            app.styleHints().setColorScheme(Qt.ColorScheme.Unknown)
+        except Exception:
+            pass
+    else:
+        app.setStyle("Windows")
     apply_theme(app, "auto")
 
     # 设置应用图标（全局生效）
