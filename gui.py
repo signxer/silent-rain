@@ -627,6 +627,45 @@ def _releases_json_candidates():
     return [f"{u}{'&' if '?' in u else '?'}t={stamp}" for u in ordered]
 
 
+def _curl_hidden_kwargs() -> dict:
+    """在 Windows GUI 程序里调 curl 时不弹出控制台窗口。"""
+    if sys.platform != "win32":
+        return {}
+    try:
+        import subprocess as _sp
+        si = _sp.STARTUPINFO()
+        si.dwFlags |= _sp.STARTF_USESHOWWINDOW
+        si.wShowWindow = _sp.SW_HIDE
+        return {"creationflags": _sp.CREATE_NO_WINDOW, "startupinfo": si}
+    except Exception:
+        return {}
+
+
+def _fetch_via_system_curl(url: str, timeout: int = 10):
+    """用系统 curl 抓取清单（兜底）。
+
+    打包后的 Python 环境偶尔会因证书/网络栈差异导致 urllib 全部失败
+    （表现为"网络正常但检查更新失败"）。macOS 与新版 Windows 都自带
+    curl，它走系统网络栈，可以绕过这类问题。
+    """
+    import subprocess
+    try:
+        proc = subprocess.run(
+            ["curl", "-fsSL", "--max-time", str(timeout),
+             "-A", "Moisten", url],
+            capture_output=True, text=True, timeout=timeout + 3,
+            **_curl_hidden_kwargs(),
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except Exception:
+        return None
+
+
 def fetch_releases_json(candidates=None, opener=None):
     """拉取更新清单：遍历所有候选源，取版本号最高的那一份。
 
@@ -637,17 +676,30 @@ def fetch_releases_json(candidates=None, opener=None):
     opener = opener or (lambda url: urllib.request.urlopen(
         urllib.request.Request(url, headers={"User-Agent": "Moisten"}), timeout=8))
     best, best_ver = None, ()
+    errors = []
     for url in candidates:
         try:
             with opener(url) as resp:
                 data = json.loads(resp.read().decode())
-        except Exception:
+        except Exception as exc:
+            # 收集失败原因：全部源失败时一并写进调试日志，避免"检查失败"无从排查
+            errors.append(f"{type(exc).__name__}: {str(exc)[:120]}")
             continue
         if not isinstance(data, dict):
+            errors.append("清单格式非对象")
             continue
         version = _ver_tuple(str(data.get("tag", "")).lstrip("v"))
         if best is None or version > best_ver:
             best, best_ver = data, version
+    if best is None:
+        # urllib 全失败：退回系统 curl（打包环境的证书/网络栈问题常见于此）
+        for url in candidates:
+            data = _fetch_via_system_curl(url)
+            if isinstance(data, dict) and data.get("tag"):
+                debug(f"更新清单经系统 curl 拉取成功: {url[:60]}")
+                return data
+        if errors:
+            debug("更新清单拉取全部失败: " + " | ".join(errors))
     return best
 
 
@@ -5726,6 +5778,16 @@ def _main():
 
     app = QApplication(sys.argv)
     app.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    # macOS：显式声明应用身份，否则 Dock 可能把 GUI 进程与启动它的进程
+    # 当成两个程序，出现"两个图标（一大一小）"。
+    app.setApplicationName("Moisten")
+    app.setOrganizationName("Moisten")
+    app.setApplicationDisplayName("Moisten")
+    if platform.system() == "Darwin":
+        try:
+            app.setDesktopFileName("com.moisten.app")
+        except Exception:
+            pass
 
     # 平台适配字体
     from PySide6.QtGui import QFont

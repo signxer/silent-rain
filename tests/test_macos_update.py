@@ -514,3 +514,70 @@ class MacOSNativeStyleTests(unittest.TestCase):
         src = inspect.getsource(gui._main)
         self.assertIn("setColorScheme", src,
                       "应放开配色方案让标题栏跟随系统浅色/深色")
+
+
+class UpdateFeedCurlFallbackTests(unittest.TestCase):
+    """urllib 全部失败时，必须退回系统 curl —— 否则打包环境会误报"检查失败"。"""
+
+    def test_curl_helper_returns_dict_on_success(self):
+        fake = SimpleNamespace(returncode=0,
+                               stdout='{"tag": "v9.9.9", "assets": []}')
+        with patch("subprocess.run", return_value=fake):
+            data = gui._fetch_via_system_curl("https://example.invalid/x")
+        self.assertEqual(data["tag"], "v9.9.9")
+
+    def test_curl_helper_returns_none_on_failure(self):
+        fake = SimpleNamespace(returncode=22, stdout="")
+        with patch("subprocess.run", return_value=fake):
+            self.assertIsNone(gui._fetch_via_system_curl("https://x.invalid"))
+
+    def test_curl_helper_handles_missing_binary(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError("curl")):
+            self.assertIsNone(gui._fetch_via_system_curl("https://x.invalid"))
+
+    def test_fetch_falls_back_to_curl_when_urllib_fails(self):
+        """核心回归：网络正常但 urllib 失败时，curl 仍能取到清单。"""
+        def broken_opener(url):
+            raise OSError("urllib broken in packaged env")
+        fake = SimpleNamespace(returncode=0,
+                               stdout='{"tag": "v9.9.9", "assets": []}')
+        with patch("subprocess.run", return_value=fake):
+            data = gui.fetch_releases_json(
+                candidates=["https://raw.githubusercontent.com/x/y.json"],
+                opener=broken_opener)
+        self.assertEqual(data["tag"], "v9.9.9")
+
+    def test_errors_are_logged_when_everything_fails(self):
+        logs = []
+        def broken_opener(url):
+            raise OSError("nope")
+        with patch("subprocess.run", side_effect=FileNotFoundError("curl")), \
+             patch.object(gui, "debug", side_effect=lambda m, *a, **k: logs.append(str(m))):
+            data = gui.fetch_releases_json(candidates=["https://x.invalid/a.json"],
+                                           opener=broken_opener)
+        self.assertIsNone(data)
+        self.assertTrue(any("全部失败" in m for m in logs), logs)
+
+
+class MacOSAppIdentityTests(unittest.TestCase):
+    """macOS 应用身份：避免 Dock 出现两个图标（一大一小）。"""
+
+    def test_app_sets_identity(self):
+        import inspect
+        src = inspect.getsource(gui._main)
+        self.assertIn('setApplicationName("Moisten")', src)
+        self.assertIn("setApplicationDisplayName", src)
+
+    def test_ci_signs_app_and_sets_plist_keys(self):
+        import os
+        wf = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          ".github", "workflows", "build.yml")
+        with open(wf, encoding="utf-8") as f:
+            text = f.read()
+        # ad-hoc 深签名：修复"禁止修改"提示与资源未封装
+        self.assertIn("codesign --force --deep --sign -", text)
+        # 关键 plist 键：高分辨率、分类、主体类
+        self.assertIn("NSHighResolutionCapable", text)
+        self.assertIn("LSApplicationCategoryType", text)
+        self.assertIn("NSPrincipalClass", text)
+        self.assertIn("CFBundleDisplayName", text)

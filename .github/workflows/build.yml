@@ -135,11 +135,21 @@ jobs:
           <key>CFBundlePackageType</key><string>APPL</string>
           <key>CFBundleVersion</key><string>${{ steps.version.outputs.VERSION }}</string>
           <key>CFBundleShortVersionString</key><string>${{ steps.version.outputs.VERSION }}</string>
+          <key>CFBundleDisplayName</key><string>Moisten</string>
           <key>LSMinimumSystemVersion</key><string>10.15</string>
+          <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+          <key>NSHighResolutionCapable</key><true/>
+          <key>NSPrincipalClass</key><string>NSApplication</string>
+          <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
           </dict></plist>
           EOF
           # 校验 plist 合法性，非法直接失败（避免发布打不开的 .app）
           plutil -lint Moisten.app/Contents/Info.plist
+          # ad-hoc 深度签名：未签名的 .app 在 macOS 上会被 Gatekeeper 拦截，
+          # 且资源未封装（Sealed Resources=none）会让系统把它当成"每次都不同"
+          # 的程序，导致网络权限提示反复出现、Dock 出现重复图标。
+          codesign --force --deep --sign - Moisten.app 2>&1 || true
+          codesign -dv Moisten.app 2>&1 | head -5
           cp -R Moisten.app pkgroot/Applications/
           pkgbuild \
             --root pkgroot \

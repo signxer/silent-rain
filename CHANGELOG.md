@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.4.26
+- fix(update): **网络正常却报"获取更新清单失败"**。打包后的 Python 环境偶发 urllib 全部失败（证书/网络栈差异），现已增加**系统 curl 兜底** —— urllib 全挂时用 curl 再取一遍（macOS 与新版 Windows 都自带 curl，走系统网络栈）。实测模拟 urllib 全线失败后仍能取到清单
+- fix(update): 清单拉取失败时把每个候选源的**具体错误**写进调试日志，不再静默吞掉，便于排查
+- fix(macos): **Dock 出现两个图标（一大一小）**。补上 Qt 应用身份声明（`setApplicationName` / `setApplicationDisplayName` / `setDesktopFileName`），让系统把 GUI 进程识别为同一个 app 而不是两个
+- fix(macos): **系统提示"禁止这个应用修改"** 与权限反复询问。根因是 `.app` 未签名 —— `codesign -dv` 显示 `Sealed Resources=none`、`TeamIdentifier=not set`，系统把它当成"每次都不同"的程序。CI 现在对 `.app` 做 **ad-hoc 深度签名**（`codesign --force --deep --sign -`），封装资源、稳定应用身份
+- fix(macos): Info.plist 补齐标准键：`CFBundleDisplayName`、`LSApplicationCategoryType`、`NSHighResolutionCapable`、`NSPrincipalClass`、`NSSupportsAutomaticGraphicsSwitching`
+
 ## 2.4.25
 - fix(update): **修复"明明有新版本却说已是最新"**。原实现里拉取更新清单失败时返回 `(CURRENT_VERSION, False, ...)`，界面据此显示"已是最新版本"——把**网络失败**错误地表达成**无需更新**（国内网络下所有 GitHub 源不可达时会一直误报）。现在 `check_for_update` 失败时抛异常：
   - 手动检查 → 明确提示「检查失败」并给出原因，可重试
