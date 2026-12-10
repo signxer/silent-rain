@@ -10,6 +10,7 @@
 - chore(main): 移除 5 个未使用的 import（`BrowserContext`、`rich.progress` 一族）
 - fix(diag): 登录状态检查与登录按钮等待失败补 `debug()` 留痕，不再静默吞异常导致误判难查
 - perf(ui): ETA/运行时定时器在无数据时自停，避免空转
+- fix(ui): 学习重启等待旧 worker 退出增加**硬超时**（90 秒）。原来浏览器进程卡死时 `isRunning()` 永远为真，界面会永久停在「正在应用设置」，用户再也无法重新开始学习；现在超时后强制收尾并给出明确提示
 
 ## 2.4.20
 - refactor(timeout): 收敛高频硬编码超时为命名常量 —— `PAGE_NAV_TIMEOUT`(goto/reload/关键节点, 20s)、`PAGE_LOAD_TIMEOUT`(次级导航/登录, 15s)、`PAGE_SETTLE_WAIT`(落地稳定, 3s)、`PAGE_REFRESH_WAIT`(轻量重载, 2s)、`PAGE_SHORT_WAIT`(翻页衔接, 1s)。共替换 82 处 magic number，语义相同、数值不变，统一调参不再逐个找
