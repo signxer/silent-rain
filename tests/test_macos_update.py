@@ -581,3 +581,49 @@ class MacOSAppIdentityTests(unittest.TestCase):
         self.assertIn("LSApplicationCategoryType", text)
         self.assertIn("NSPrincipalClass", text)
         self.assertIn("CFBundleDisplayName", text)
+
+
+class DownloadCurlFallbackTests(unittest.TestCase):
+    """urllib 下载失败时，必须能用系统 curl 兜底 —— 与清单获取同因。
+
+    实测症状：macOS 上能取到版本号（清单走 curl 兜底），但下载安装包失败
+    （下载仍只用 urllib）。
+    """
+
+    def test_curl_download_reports_success(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "x.pkg")
+            fake = SimpleNamespace(returncode=0, stdout="", stderr="")
+            def _run(args, **kw):
+                # 模拟 curl -o：写入文件
+                out = args[args.index("-o") + 1]
+                with open(out, "wb") as f:
+                    f.write(b"xar!test")
+                return fake
+            with patch("subprocess.run", side_effect=_run):
+                ok = gui._download_via_system_curl("https://x.invalid/a.pkg", dest)
+            self.assertTrue(ok)
+            self.assertTrue(os.path.exists(dest))
+
+    def test_curl_download_reports_failure(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "x.pkg")
+            fake = SimpleNamespace(returncode=22, stdout="", stderr="404")
+            with patch("subprocess.run", return_value=fake):
+                self.assertFalse(gui._download_via_system_curl(
+                    "https://x.invalid/a.pkg", dest))
+
+    def test_curl_download_handles_missing_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "x.pkg")
+            with patch("subprocess.run", side_effect=FileNotFoundError("curl")):
+                self.assertFalse(gui._download_via_system_curl(
+                    "https://x.invalid/a.pkg", dest))
+
+    def test_download_path_has_curl_fallback(self):
+        """下载重试链里必须接入 curl 兜底。"""
+        import inspect
+        src = inspect.getsource(gui.MainWindow._do_update)
+        self.assertIn("_download_via_system_curl", src)

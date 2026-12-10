@@ -666,6 +666,26 @@ def _fetch_via_system_curl(url: str, timeout: int = 10):
         return None
 
 
+def _download_via_system_curl(url: str, dest: str, timeout: int = 600) -> bool:
+    """用系统 curl 下载文件到 dest（urllib 失败时的兜底）。
+
+    与 _fetch_via_system_curl 同因：打包后 Python 的 urllib 在部分机器上
+    会因证书/网络栈问题全部失败，但系统 curl 仍可用（清单能取到、下载却
+    失败就是这个原因）。
+    """
+    import subprocess
+    try:
+        proc = subprocess.run(
+            ["curl", "-fL", "--max-time", str(timeout),
+             "-A", "Moisten", "-o", dest, url],
+            capture_output=True, text=True, timeout=timeout + 10,
+            **_curl_hidden_kwargs(),
+        )
+    except Exception:
+        return False
+    return proc.returncode == 0 and os.path.exists(dest) and os.path.getsize(dest) > 0
+
+
 def fetch_releases_json(candidates=None, opener=None):
     """拉取更新清单：遍历所有候选源，取版本号最高的那一份。
 
@@ -3232,16 +3252,8 @@ class DashboardScreen(QWidget):
                 log(f"登录失败: {e}", "red")
                 thread.done_signal.emit(1, 0)
                 return
-            log("登录成功", "green")
-            # 读取并展示当前登录用户自己的名字（仅当前登录人）
-            try:
-                uname = await learner.current_user_name()
-                if uname:
-                    log(f"当前用户: {uname}", "green")
-                else:
-                    log("未能读取当前用户名", "yellow")
-            except Exception:
-                pass
+            # 注意：learner.login() 内部（_do_login）已经打印"登录成功"与
+            # "当前用户: xxx"，这里不要再重复打印一遍（曾导致日志出现两次）。
 
             # 手动模式：直接从指定URL学习（不依赖学习目标，需在任何目标检查之前）
             if cfg_mode == "manual":
@@ -5315,6 +5327,28 @@ class MainWindow(_BaseWindow):
                             _tm.sleep(2)
                     if ok:
                         break
+                    # urllib 三次都失败：改用系统 curl 再下一次（与清单获取同因兜底）
+                    QMetaObject.invokeMethod(
+                        lbl_status, "setText", Qt.QueuedConnection,
+                        Q_ARG(str, f"{source}：改用它路下载..."))
+                    try:
+                        if _download_via_system_curl(dl_url, download_path):
+                            if _looks_like_installer(download_path):
+                                ok = True
+                                QMetaObject.invokeMethod(
+                                    progress_bar, "setValue", Qt.QueuedConnection,
+                                    Q_ARG(int, 100))
+                                QMetaObject.invokeMethod(
+                                    lbl_status, "setText", Qt.QueuedConnection,
+                                    Q_ARG(str, f"{source}：已下载完成"))
+                                break
+                            last_err = "curl 下载的文件校验失败"
+                            try:
+                                os.remove(download_path)
+                            except Exception:
+                                pass
+                    except Exception as e:
+                        last_err = f"curl 兜底失败: {e}"
                 if not ok:
                     tried = "、".join(_download_source_label(u) for u in candidates)
                     raise RuntimeError(f"下载失败（已尝试 {tried}）: {last_err}")
