@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
@@ -222,6 +223,63 @@ class EngineBusinessMethodTests(unittest.TestCase):
                      "learner.learn_auto", "learner.cancel", "learner.close",
                      "engine.check_playwright", "engine.smoke_test"):
             self.assertIn(name, bridge._methods, f"{name} 未注册")
+
+    def test_config_roundtrip(self):
+        """配置读写必须可用（原生端保存设置依赖它）。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["MOISTEN_CONFIG_PATH"] = os.path.join(tmp, "cfg.json")
+            try:
+                bridge, out = self._bridge()
+                resp = self._call(bridge, out, "config.set",
+                                  {"config": {"workers": 7, "headless": True}})
+                self.assertTrue(resp["result"]["ok"])
+                got = self._call(bridge, out, "config.get", req_id=2)
+                self.assertEqual(got["result"]["config"]["workers"], 7)
+            finally:
+                os.environ.pop("MOISTEN_CONFIG_PATH", None)
+
+    def test_config_merges_instead_of_replacing(self):
+        """必须合并写入：不能把主线写入的其它设置清掉。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cfg.json")
+            os.environ["MOISTEN_CONFIG_PATH"] = path
+            try:
+                bridge, out = self._bridge()
+                self._call(bridge, out, "config.set", {"config": {"a": 1}}, req_id=1)
+                self._call(bridge, out, "config.set", {"config": {"b": 2}}, req_id=2)
+                got = self._call(bridge, out, "config.get", req_id=3)["result"]["config"]
+                self.assertEqual(got["a"], 1)
+                self.assertEqual(got["b"], 2)
+            finally:
+                os.environ.pop("MOISTEN_CONFIG_PATH", None)
+
+    def test_update_check_raises_when_manifest_unreachable(self):
+        """拉不到清单必须报错，不能谎报"已是最新"（主线踩过的坑）。"""
+        bridge, out = self._bridge()
+        with patch.object(engine_bridge.EngineBridge, "_fetch_update_manifest",
+                          return_value=None):
+            resp = self._call(bridge, out, "update.check")
+        self.assertIn("error", resp)
+        self.assertIn("更新清单", resp["error"]["message"])
+
+    def test_update_check_reports_newer_version(self):
+        bridge, out = self._bridge()
+        manifest = {"tag": "v999.0.0", "notes": "x",
+                    "assets": [{"name": "macOS", "file": "M.zip"}]}
+        with patch.object(engine_bridge.EngineBridge, "_fetch_update_manifest",
+                          return_value=manifest):
+            resp = self._call(bridge, out, "update.check")
+        self.assertTrue(resp["result"]["needs_update"])
+        self.assertEqual(resp["result"]["latest"], "999.0.0")
+        self.assertTrue(resp["result"]["assets"][0]["url"].startswith("https://"))
+
+    def test_apply_exam_requires_init(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.apply_exam_settings",
+                          {"settings": {"exam_enabled": False}})
+        self.assertIn("error", resp)
 
     def test_learn_auto_requires_init(self):
         bridge, out = self._bridge()

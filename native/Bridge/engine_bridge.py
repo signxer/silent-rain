@@ -125,6 +125,10 @@ class EngineBridge:
             "learner.learn_urls": self._m_learn_urls,
             "learner.cancel": self._m_learner_cancel,
             "learner.learn_auto": self._m_learn_auto,
+            "config.get": self._m_config_get,
+            "config.set": self._m_config_set,
+            "update.check": self._m_update_check,
+            "learner.apply_exam_settings": self._m_apply_exam,
             "study_hours.parse_text": self._m_study_hours_from_text,
             "engine.check_playwright": self._m_check_playwright,
             "engine.smoke_test": self._m_smoke_test,
@@ -470,6 +474,148 @@ class EngineBridge:
         finally:
             self._learning = False
         return {"ok": True, "phase": phase, "tags": tags}
+
+    def _config_path(self) -> str:
+        """配置文件路径：与主线共用同一份配置，原生/ Python 版可来回切换。"""
+        return os.environ.get("MOISTEN_CONFIG_PATH") or os.path.join(
+            os.path.expanduser("~"), "Library", "Application Support",
+            "Moisten", "moisten_config.json")
+
+    def _m_config_get(self, _params):
+        path = self._config_path()
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        return {"config": data, "path": path}
+
+    def _m_config_set(self, params):
+        path = self._config_path()
+        incoming = params.get("config") or {}
+        if not isinstance(incoming, dict):
+            raise ValueError("config 必须是对象")
+        # 合并而非覆盖：保留主线写入的、本界面不认识的字段
+        current = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                current = loaded
+        except Exception:
+            pass
+        current.update(incoming)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return {"ok": True, "path": path, "keys": sorted(current)}
+
+    def _m_apply_exam(self, params):
+        """把考试答题设置写入 learner（DeepSeek Key、模型、延时等）。
+
+        考试交互（是否重考 / 已通过是否再考 / 空题是否提交）由 main.py
+        内部按配置决策，原生端只需下发设置。
+        """
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+        settings = params.get("settings") or {}
+        if not isinstance(settings, dict):
+            raise ValueError("settings 必须是对象")
+        self._learner.apply_exam_settings(settings)
+        return {
+            "ok": True,
+            "exam_enabled": bool(getattr(self._learner, "exam_enabled", False)),
+            "model": getattr(self._learner, "deepseek_model", ""),
+        }
+
+    # ── 更新检查 ──────────────────────────────────────────
+    RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
+    GH_PROXY_PREFIXES = ("https://v4.gh-proxy.org/", "https://gh-proxy.org/")
+
+    @staticmethod
+    def _ver_tuple(v):
+        parts = []
+        for p in str(v).replace("-", ".").split("."):
+            parts.append(int(p) if p.isdigit() else 0)
+        return tuple(parts)
+
+    def _fetch_update_manifest(self):
+        """拉取更新清单：urllib 优先，失败退回系统 curl（与主线同策略）。"""
+        candidates = [pre + self.RELEASES_JSON_URL
+                      for pre in self.GH_PROXY_PREFIXES]
+        candidates.append(self.RELEASES_JSON_URL)
+
+        import urllib.request
+        best, best_ver = None, ()
+        for url in candidates:
+            data = None
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Moisten"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode())
+            except Exception:
+                data = self._curl_json(url)
+            if not isinstance(data, dict):
+                continue
+            ver = self._ver_tuple(str(data.get("tag", "")).lstrip("v"))
+            if best is None or ver > best_ver:
+                best, best_ver = data, ver
+        return best
+
+    @staticmethod
+    def _curl_json(url):
+        import subprocess
+        try:
+            proc = subprocess.run(
+                ["curl", "-fsSL", "--max-time", "10", "-A", "Moisten", url],
+                capture_output=True, text=True, timeout=15)
+        except Exception:
+            return None
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        try:
+            return json.loads(proc.stdout)
+        except Exception:
+            return None
+
+    def _current_version(self) -> str:
+        return self._m_version({}).get("version", "dev")
+
+    def _m_update_check(self, _params):
+        """检查更新。
+
+        区分"检查失败"与"已是最新" —— 拉不到清单必须报错，
+        不能谎报最新（主线曾因此一直显示"已是最新版本"）。
+        """
+        current = self._current_version()
+        manifest = self._fetch_update_manifest()
+        if not manifest:
+            raise RuntimeError("无法获取更新清单（网络不可达或镜像均失败）")
+
+        tag = str(manifest.get("tag", ""))
+        latest = tag.lstrip("v")
+        assets = []
+        for a in manifest.get("assets") or []:
+            name = a.get("name", "")
+            fname = a.get("file", "")
+            if fname:
+                assets.append({
+                    "name": name,
+                    "file": fname,
+                    "url": f"https://github.com/signxer/Moisten/releases/download/{tag}/{fname}",
+                })
+        needs = bool(latest) and self._ver_tuple(latest) > self._ver_tuple(current)
+        return {
+            "current": current,
+            "latest": latest or current,
+            "needs_update": needs,
+            "notes": manifest.get("notes", ""),
+            "assets": assets,
+        }
 
     def _m_learner_cancel(self, _params):
         """请求中止当前学习任务（协作式：置位 stop_event）。"""
