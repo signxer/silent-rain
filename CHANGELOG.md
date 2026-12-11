@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.4.38
+- feat(macos): **新增带样式的 DMG 安装包**（主分发方式）。用 `create-dmg` 做拖拽安装界面：自定义背景图、窗口 640×440、图标 120pt、`Moisten.app` 在左、`Applications` 快捷方式在右、隐藏扩展名
+  - 背景图为按 Moisten 蓝青配色重新设计（1408×928，与应用图标呼应）
+  - 保留 `hdiutil` 兜底：`create-dmg` 不可用或失败时仍能出包
+- feat(release): `releases.json` 增加 `macOS-dmg` 资产；DMG / PKG / ZIP 三者并存
+- 分工固定：**DMG 用于手动安装**（拖进 Applications），**ZIP 用于免密自动更新**（解压替换 .app）。DMG 无法静默替换，不参与自动更新
+- fix(macos): 绕开 pkg 的 `<relocate>` 陷阱 —— DMG 不经过 installer，不存在"装了新版仍显示旧版"的问题
+
 ## 2.4.37
 - fix(ci): **macOS 构建失败**（`::error::pkg 含 relocate 段`）。v2.4.36 里我加的 relocate 校验用了 `exit 1`，而 `--component` 在 GitHub runner 上仍会写出该段，导致构建直接中断、发布没有产出
 - fix(ci): relocate 检查改为**只告警不阻断** —— 记录 `PackageInfo` 内容便于排查，但不让它挡住发版

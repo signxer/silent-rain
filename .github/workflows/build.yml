@@ -189,6 +189,36 @@ jobs:
           cd "$OLDPWD"
           ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
 
+          # ── DMG（带样式，主分发方式）──
+          # 用 create-dmg 做拖拽安装界面：背景图 + 图标位置 + Applications 软链。
+          # 失败时回落到 hdiutil，保证一定出包。
+          brew install create-dmg || true
+          if command -v create-dmg >/dev/null 2>&1; then
+            create-dmg \
+              --volname "Moisten" \
+              --volicon "icon.icns" \
+              --background "dmg_assets/dmg_background.png" \
+              --window-pos 200 120 \
+              --window-size 640 440 \
+              --icon-size 120 \
+              --icon "Moisten.app" 220 200 \
+              --hide-extension "Moisten.app" \
+              --app-drop-link 420 200 \
+              --no-internet-enable \
+              "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg" \
+              "Moisten.app" || true
+          fi
+          if [ ! -f "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg" ]; then
+            echo "::warning::create-dmg 未生成，回落 hdiutil"
+            rm -rf dmg-files && mkdir -p dmg-files
+            cp -R Moisten.app dmg-files/
+            ln -sf /Applications dmg-files/Applications
+            hdiutil create -volname "Moisten" -srcfolder dmg-files \
+              -ov -format UDZO \
+              "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
+          fi
+          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
+
           # 额外产出 .zip：自动更新用。
           # pkg 需要 root 授权（系统 installer），而 zip 解压后可直接替换 .app
           # —— 只要 .app 属主是当前用户（由 postinstall 保证），就能免密更新。
@@ -204,6 +234,7 @@ jobs:
           # 必须同时包含 .pkg 与 .zip：
           # .pkg 用于首次安装/手动分发，.zip 用于免密自动更新（解压替换 .app）
           path: |
+            dist/*.dmg
             dist/*.pkg
             dist/*.zip
           retention-days: 1
@@ -285,6 +316,7 @@ jobs:
           WIN_SIZE=$(stat -c%s artifacts/**/*Windows*.exe 2>/dev/null || echo "0")
           MAC_SIZE=$(stat -c%s artifacts/**/*macOS*.pkg 2>/dev/null || echo "0")
           MAC_ZIP_SIZE=$(stat -c%s artifacts/**/*macOS*.zip 2>/dev/null || echo "0")
+          MAC_DMG_SIZE=$(stat -c%s artifacts/**/*macOS*.dmg 2>/dev/null || echo "0")
           # 兜底：缺 zip 会把 size=0 写进清单，客户端下载必然失败。
           # 宁可不写这一项（客户端自动回落 pkg），也不要写出坏条目。
           if [ "$MAC_ZIP_SIZE" = "0" ]; then
@@ -315,7 +347,7 @@ jobs:
           # 用 python 生成清单再写出，避免 shell 拼接 JSON 出错。
           # 关键：zip 缺失（size=0）时不写该项，客户端会自动回落 pkg，
           # 而不是拿到一个 size=0 的坏条目导致下载必然失败。
-          export TAG VER WIN_SIZE MAC_SIZE MAC_ZIP_SIZE NOTES_JSON
+          export TAG VER WIN_SIZE MAC_SIZE MAC_ZIP_SIZE MAC_DMG_SIZE NOTES_JSON
           python3 - > /tmp/releases.json <<'PYEOF'
           import json, os
           assets = [
@@ -325,6 +357,11 @@ jobs:
                "size": int(os.environ["MAC_SIZE"] or 0)},
           ]
           zip_size = int(os.environ.get("MAC_ZIP_SIZE") or 0)
+          dmg_size = int(os.environ.get("MAC_DMG_SIZE") or 0)
+          if dmg_size > 0:
+              assets.append({"name": "macOS-dmg",
+                             "file": f"Moisten-{os.environ['VER']}-macOS.dmg",
+                             "size": dmg_size})
           if zip_size > 0:
               assets.append({"name": "macOS-zip",
                              "file": f"Moisten-{os.environ['VER']}-macOS.zip",

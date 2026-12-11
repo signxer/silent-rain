@@ -934,3 +934,51 @@ class PackageInfoCleanupTests(unittest.TestCase):
         code = "".join(ln for ln in lines if not ln.strip().startswith("#"))
         self.assertNotIn("rm -rf", code,
                          "preinstall 不得删除 .app（安装失败会让应用消失）")
+
+
+class MacOSDmgPackagingTests(unittest.TestCase):
+    """DMG 是主分发方式（拖拽安装），自动更新仍用 zip。
+
+    DMG 无法做静默更新，只能手动拖拽；zip 解压替换 .app 才是免密自动更新。
+    两者分工必须固定。
+    """
+
+    def _wf(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_ci_builds_dmg_with_styling(self):
+        text = self._wf()
+        for flag in ("--background", "--window-size", "--icon-size",
+                     "--app-drop-link", "--volicon", "--hide-extension"):
+            self.assertIn(flag, text, f"create-dmg 缺少样式参数 {flag}")
+
+    def test_ci_dmg_has_hdiutil_fallback(self):
+        text = self._wf()
+        self.assertIn("create-dmg 未生成，回落 hdiutil", text)
+        self.assertIn("hdiutil create -volname", text)
+
+    def test_dmg_in_artifacts_and_manifest(self):
+        text = self._wf()
+        self.assertIn("dist/*.dmg", text)
+        self.assertIn("macOS-dmg", text)
+
+    def test_background_asset_correct_size(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "dmg_assets", "dmg_background.png")
+        self.assertTrue(os.path.exists(path), "DMG 背景图缺失")
+        try:
+            from PIL import Image
+        except ImportError:  # pragma: no cover
+            self.skipTest("未安装 Pillow")
+        with Image.open(path) as im:
+            self.assertEqual(im.size, (1408, 928),
+                             "背景图尺寸必须是 1408x928，否则 DMG 里会变形")
+
+    def test_auto_update_still_prefers_zip(self):
+        """自动更新不能改成下载 DMG（DMG 无法静默替换）。"""
+        import inspect
+        src = inspect.getsource(gui.MainWindow._do_update)
+        self.assertIn('download_urls.get("macOS-zip")', src)
