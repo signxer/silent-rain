@@ -315,6 +315,7 @@ struct SettingsView: View {
     // 更新
     @State private var updateInfo: UpdateInfo?
     @State private var checking = false
+    @StateObject private var updater = UpdateInstaller()
 
     var body: some View {
         Form {
@@ -349,8 +350,23 @@ struct SettingsView: View {
                     if info.needsUpdate {
                         Text("发现新版本 \(info.latest)")
                             .foregroundStyle(.blue)
-                        if let url = info.preferredDownloadURL {
-                            Link("前往下载", destination: URL(string: url)!)
+                        HStack(spacing: 12) {
+                            if let url = info.preferredDownloadURL {
+                                Button("立即更新") {
+                                    updater.install(from: url)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(updater.progress > 0 && updater.progress < 1)
+                                Link("手动下载", destination: URL(string: url)!)
+                            }
+                        }
+                        if updater.progress > 0 || !updater.status.isEmpty {
+                            ProgressView(value: updater.progress)
+                            Text(updater.status).font(.caption)
+                                .foregroundStyle(updater.failed == nil ? Color.secondary : Color.red)
+                            if let f = updater.failed {
+                                Text(f).font(.caption).foregroundStyle(.red)
+                            }
                         }
                     } else {
                         Text("已是最新版本").foregroundStyle(.secondary)

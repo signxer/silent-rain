@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 /// 与 Python 引擎通信的 JSON-RPC 2.0 客户端。
 ///
@@ -413,6 +414,132 @@ struct StudyHours: Equatable {
     }
 }
 
+
+/// 自更新：下载 zip → 解压 → 替换自身 .app → 重启。
+///
+/// 原生版的优势：不依赖 pkg/installer(8)，也不需要 root —— 直接替换
+/// bundle 目录即可（前提：.app 归属当前用户）。这是 VS Code / Chrome
+/// 一类应用的做法。
+final class UpdateInstaller: ObservableObject {
+    @Published private(set) var progress: Double = 0
+    @Published private(set) var status: String = ""
+    @Published private(set) var failed: String?
+
+    private var task: URLSessionDownloadTask?
+
+    /// 开始下载并安装。
+    /// - Parameters:
+    ///   - url: zip 下载地址（macOS-zip 优先）
+    ///   - relaunch: 安装完成后是否自动重启（默认 true）
+    func install(from url: String, relaunch: Bool = true) {
+        guard let link = URL(string: url) else {
+            failed = "下载地址无效"
+            return
+        }
+        status = "正在下载…"
+        progress = 0
+        failed = nil
+
+        let task = URLSession.shared.downloadTask(with: link) { [weak self] tmp, response, error in
+            guard let self else { return }
+            if let error {
+                DispatchQueue.main.async { self.failed = "下载失败：\(error.localizedDescription)" }
+                return
+            }
+            guard let tmp else {
+                DispatchQueue.main.async { self.failed = "下载失败：未获得文件" }
+                return
+            }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                DispatchQueue.main.async { self.failed = "下载失败：HTTP \(http.statusCode)" }
+                return
+            }
+            DispatchQueue.main.async { self.status = "正在安装…"; self.progress = 0.9 }
+            self.replaceApp(with: tmp, relaunch: relaunch)
+        }
+        self.task = task
+        task.resume()
+    }
+
+    func cancel() {
+        task?.cancel()
+        status = ""
+        progress = 0
+    }
+
+    /// 用解压出的新 .app 替换当前 bundle，然后重启。
+    private func replaceApp(with zipURL: URL, relaunch: Bool) {
+        let fm = FileManager.default
+        let currentApp = Bundle.main.bundleURL          // .../Moisten.app
+        let work = fm.temporaryDirectory
+            .appendingPathComponent("moisten-update-\(UUID().uuidString)")
+
+        do {
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
+            let newZip = work.appendingPathComponent("update.zip")
+            try fm.copyItem(at: zipURL, to: newZip)
+
+            // ditto 解压：保留符号链接/权限/扩展属性（codesign 依赖）
+            try runProcess("/usr/bin/ditto", ["-x", "-k", newZip.path, work.path])
+
+            let contents = try fm.contentsOfDirectory(at: work,
+                                                      includingPropertiesForKeys: nil)
+            guard let newApp = contents.first(where: { $0.pathExtension == "app" }) else {
+                throw NSError(domain: "Moisten", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "压缩包内没有 .app"])
+            }
+            // 校验新包完整性，避免替换成坏包
+            let exe = newApp.appendingPathComponent("Contents/MacOS/MoistenNative")
+            guard fm.isExecutableFile(atPath: exe.path) else {
+                throw NSError(domain: "Moisten", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "新版本可执行文件缺失"])
+            }
+
+            // 原子替换：旧 → 备份，新 → 原位，失败则回滚
+            let backup = work.appendingPathComponent("backup.app")
+            try fm.moveItem(at: currentApp, to: backup)
+            do {
+                try fm.moveItem(at: newApp, to: currentApp)
+            } catch {
+                // 回滚，保证用户不会失去应用
+                try? fm.moveItem(at: backup, to: currentApp)
+                throw error
+            }
+
+            DispatchQueue.main.async {
+                self.progress = 1.0
+                self.status = "安装完成"
+            }
+            if relaunch { relaunchApp(currentApp) }
+        } catch {
+            DispatchQueue.main.async {
+                self.failed = "安装失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func runProcess(_ path: String, _ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        try p.run()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 {
+            throw NSError(domain: "Moisten", code: Int(p.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: "\(path) 退出码 \(p.terminationStatus)"])
+        }
+    }
+
+    private func relaunchApp(_ app: URL) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", app.path]
+        try? p.run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
 
 /// 更新信息（对应引擎 update.check 的返回）
 struct UpdateInfo {

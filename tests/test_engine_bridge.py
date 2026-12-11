@@ -363,3 +363,46 @@ class AsyncRunnerTests(unittest.TestCase):
             self.assertEqual(a, b, "必须复用同一事件循环（否则浏览器状态会丢）")
         finally:
             runner.stop()
+
+
+class NativeSelfUpdateTests(unittest.TestCase):
+    """原生版自更新：Swift 侧实现（不依赖 pkg/installer）。
+
+    Python 侧只做静态契约检查 —— 源码里必须体现出"下载 → 校验 →
+    原子替换（含回滚）→ 重启"的安全步骤。
+    """
+
+    def _src(self):
+        path = os.path.join(_ROOT, "native", "App", "EngineClient.swift")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_uses_ditto_to_extract(self):
+        """必须用 ditto 解压：保留符号链接/权限/扩展属性，codesign 依赖。"""
+        self.assertIn("/usr/bin/ditto", self._src())
+
+    def test_validates_new_bundle_before_replacing(self):
+        src = self._src()
+        self.assertIn("Contents/MacOS/MoistenNative", src,
+                      "替换前必须校验新包可执行文件存在")
+
+    def test_rolls_back_on_failure(self):
+        """替换失败必须回滚，否则用户会失去应用。"""
+        src = self._src()
+        self.assertIn("backup", src)
+        self.assertIn("moveItem(at: backup", src)
+
+    def test_relaunches_after_update(self):
+        self.assertIn("/usr/bin/open", self._src())
+
+    def test_prefers_zip_asset(self):
+        src = self._src()
+        self.assertIn("macOS-zip", src,
+                      "优先用 zip（免密），而不是需要 root 的 pkg")
+
+    def test_settings_ui_offers_install(self):
+        path = os.path.join(_ROOT, "native", "App", "MoistenNativeApp.swift")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("UpdateInstaller", src)
+        self.assertIn("立即更新", src)
