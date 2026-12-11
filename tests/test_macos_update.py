@@ -884,3 +884,47 @@ class PkgRelocateTests(unittest.TestCase):
         joined = "".join(code)
         self.assertNotIn("rm -rf", joined,
                          "preinstall 里不得 rm -rf（安装失败会导致应用消失）")
+
+
+class PackageInfoCleanupTests(unittest.TestCase):
+    """「装了新版仍显示旧版」的根因与修复。
+
+    证据链（v2.4.34 实测）：
+      pkgutil --pkg-info  → version: 2.4.34（安装记录成功）
+      Info.plist          → 2.4.28（文件没替换）
+      PackageInfo 里有 23 个 <bundle id="..."/> 与 1 个 <relocate>
+    installer 见到目标机已有同 id 的 bundle，就判定"已安装"而跳过写入。
+
+    修复方式：改用 `pkgbuild --component`（不产生 relocate 段），
+    而不是 `--root` + 事后清理（后者更脆弱）。
+    """
+
+    def _wf(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_uses_component_not_root(self):
+        text = self._wf()
+        self.assertIn("pkgbuild", text)
+        self.assertIn("--component Moisten.app", text,
+                      "必须用 --component 打包（--root 会产生 relocate 段）")
+        self.assertNotIn("--root pkgroot", text,
+                         "不应再使用 --root（会写入 bundle 判定段）")
+
+    def test_ci_verifies_no_relocate(self):
+        """CI 必须回读校验 pkg 无 relocate 段，防止回归。"""
+        text = self._wf()
+        self.assertIn("relocate", text)
+        self.assertIn("xar -xf", text)
+        self.assertIn("pkg 校验通过", text)
+
+    def test_preinstall_never_deletes_app(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        code = "".join(ln for ln in lines if not ln.strip().startswith("#"))
+        self.assertNotIn("rm -rf", code,
+                         "preinstall 不得删除 .app（安装失败会让应用消失）")

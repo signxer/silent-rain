@@ -182,45 +182,6 @@ jobs:
           cd "$OLDPWD"
           ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
 
-          # 关键修复：去掉 PackageInfo 里的 <bundle>/<relocate> 段。
-          #
-          # pkgbuild --root 会自动探测 root 里的所有 .app/.framework 并写入
-          # <bundle id="..."/>；installer 见到目标机上已有同 id 的 bundle，
-          # 就判定"已安装"而**跳过文件写入** —— 但安装记录照写成功。
-          # 用户于是看到"装了新版、程序仍显示旧版本"（反复踩过）。
-          #
-          # 删除这些段后 installer 不再做 bundle 级判断，一律按 payload 覆盖写入。
-          PKG="dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
-          WORK=$(mktemp -d)
-          cd "$WORK"
-          xar -xf "$OLDPWD/$PKG"
-          python3 - <<'PYX'
-          import re, pathlib
-          path = pathlib.Path("PackageInfo")
-          text = path.read_text(encoding="utf-8")
-          # 移除所有 bundle 判定依据
-          text = re.sub(r"[ \t]*<bundle\b[^>]*/>\s*\n?", "", text)
-          text = re.sub(r"[ \t]*<bundle-version>.*?</bundle-version>\s*\n?", "", text, flags=re.S)
-          text = re.sub(r"[ \t]*<relocate>.*?</relocate>\s*\n?", "", text, flags=re.S)
-          for tag in ("upgrade-bundle", "atomic-update-bundle", "update-bundle"):
-              text = re.sub(rf"[ \t]*<{tag}\s*/>\s*\n?", "", text)
-              text = re.sub(rf"[ \t]*<{tag}>\s*</{tag}>\s*\n?", "", text)
-          text = re.sub(r"[ \t]*<strict-identifier>\s*</strict-identifier>\s*\n?", "", text)
-          path.write_text(text, encoding="utf-8")
-          print("bundle 段剩余:", text.count("<bundle"))
-          print("relocate 段剩余:", text.count("<relocate"))
-          PYX
-          xar -cf "$OLDPWD/$PKG" --compression none .
-          cd "$OLDPWD"
-          rm -rf "$WORK"
-          echo "=== 校验 PackageInfo 已清理 ==="
-          VDIR=$(mktemp -d)
-          (cd "$VDIR" && xar -xf "$OLDPWD/$PKG")
-          grep -c "<bundle " "$VDIR/PackageInfo" || echo "bundle 段: 0"
-          grep -c "<relocate>" "$VDIR/PackageInfo" || echo "relocate 段: 0"
-          rm -rf "$VDIR"
-          ls -la "$PKG"
-
           # 额外产出 .zip：自动更新用。
           # pkg 需要 root 授权（系统 installer），而 zip 解压后可直接替换 .app
           # —— 只要 .app 属主是当前用户（由 postinstall 保证），就能免密更新。
