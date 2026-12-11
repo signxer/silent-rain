@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.4.33
+- fix(release): **发布页缺少 macOS .zip**。v2.4.32 的 zip 已正常生成（82MB）并上传为 artifact，但 `actions/upload-artifact` 的 `path` 只写了 `dist/*.pkg` —— **zip 没被带上**，于是 release 里只有 pkg/exe，`releases.json` 还出现了一个 `size: 0` 的 `macOS-zip` 坏条目（下载必然失败）。已把 `dist/*.zip` 加入 artifact 路径
+- fix(release): `releases.json` 改为用 Python 生成（原 shell 拼接易错）；**zip 缺失时不写该条目**（客户端自动回落 pkg），并输出 CI warning，不再产生 size=0 的坏数据
+
 ## 2.4.32
 - feat(macos): **免密自动更新**（像 VS Code / Chrome 那样：点更新 → 进度条 → 重启即新版，不弹系统授权框）
   - 构建额外产出 `Moisten-x.y.z-macOS.zip`

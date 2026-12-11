@@ -746,3 +746,42 @@ class MacOSZipUpdateTests(unittest.TestCase):
             text = f.read()
         self.assertIn("macOS.zip", text)
         self.assertIn("ditto -c -k", text)
+
+
+class ReleasePipelineTests(unittest.TestCase):
+    """发布流水线：zip 必须被上传为 artifact 并写入 releases.json。
+
+    实测事故：v2.4.32 的 zip 已生成（82MB）、已上传 artifact，
+    但 upload-artifact 的 path 只写了 *.pkg，导致 zip 没进 release，
+    releases.json 里出现 size=0 的坏条目 → 发布页/自动更新都受影响。
+    """
+
+    def _wf(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_upload_artifact_includes_zip(self):
+        text = self._wf()
+        # macos artifact 的 path 必须同时含 pkg 与 zip
+        idx = text.find("name: macos")
+        self.assertGreater(idx, -1)
+        seg = text[idx:idx + 400]
+        self.assertIn("dist/*.pkg", seg)
+        self.assertIn("dist/*.zip", seg,
+                      "macos artifact 必须包含 .zip，否则免密更新拿不到包")
+
+    def test_releases_json_skips_zero_size_zip(self):
+        text = self._wf()
+        self.assertIn("zip_size > 0", text,
+                      "zip 缺失时不得写入 size=0 的条目")
+        self.assertIn("macOS-zip", text)
+
+    def test_zip_built_with_ditto(self):
+        text = self._wf()
+        self.assertIn("ditto -c -k", text)
+
+    def test_release_uploads_all_artifacts(self):
+        text = self._wf()
+        self.assertIn("files: artifacts/**/*", text)

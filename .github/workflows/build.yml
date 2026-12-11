@@ -178,7 +178,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/*.pkg
+          # 必须同时包含 .pkg 与 .zip：
+          # .pkg 用于首次安装/手动分发，.zip 用于免密自动更新（解压替换 .app）
+          path: |
+            dist/*.pkg
+            dist/*.zip
           retention-days: 1
 
   # ── Release ──
@@ -258,6 +262,11 @@ jobs:
           WIN_SIZE=$(stat -c%s artifacts/**/*Windows*.exe 2>/dev/null || echo "0")
           MAC_SIZE=$(stat -c%s artifacts/**/*macOS*.pkg 2>/dev/null || echo "0")
           MAC_ZIP_SIZE=$(stat -c%s artifacts/**/*macOS*.zip 2>/dev/null || echo "0")
+          # 兜底：缺 zip 会把 size=0 写进清单，客户端下载必然失败。
+          # 宁可不写这一项（客户端自动回落 pkg），也不要写出坏条目。
+          if [ "$MAC_ZIP_SIZE" = "0" ]; then
+            echo "::warning::未找到 macOS .zip（免密更新不可用，客户端将回落 pkg）"
+          fi
           NOTES_JSON=$(echo "$NOTES" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read().strip()))")
           # 更新下载页，在 macOS 产物为 PKG 时展示安装器说明。
           INDEX_SHA=$(gh api repos/$RELEASE_REPO/contents/index.html --jq '.sha')
@@ -280,8 +289,29 @@ jobs:
             --field message="docs: describe macOS pkg installer" \
             --field content="$INDEX_CONTENT" \
             --field sha="$INDEX_SHA"
-          cat > /tmp/releases.json << EOF
-          {"tag":"${TAG}","assets":[{"name":"Windows","file":"Moisten-${VER}-Windows.exe","size":${WIN_SIZE}},{"name":"macOS","file":"Moisten-${VER}-macOS.pkg","size":${MAC_SIZE}},{"name":"macOS-zip","file":"Moisten-${VER}-macOS.zip","size":${MAC_ZIP_SIZE}}],"notes":${NOTES_JSON}}
+          # 用 python 生成清单再写出，避免 shell 拼接 JSON 出错。
+          # 关键：zip 缺失（size=0）时不写该项，客户端会自动回落 pkg，
+          # 而不是拿到一个 size=0 的坏条目导致下载必然失败。
+          export TAG VER WIN_SIZE MAC_SIZE MAC_ZIP_SIZE NOTES_JSON
+          python3 - > /tmp/releases.json <<'PYEOF'
+          import json, os
+          assets = [
+              {"name": "Windows", "file": f"Moisten-{os.environ['VER']}-Windows.exe",
+               "size": int(os.environ["WIN_SIZE"] or 0)},
+              {"name": "macOS", "file": f"Moisten-{os.environ['VER']}-macOS.pkg",
+               "size": int(os.environ["MAC_SIZE"] or 0)},
+          ]
+          zip_size = int(os.environ.get("MAC_ZIP_SIZE") or 0)
+          if zip_size > 0:
+              assets.append({"name": "macOS-zip",
+                             "file": f"Moisten-{os.environ['VER']}-macOS.zip",
+                             "size": zip_size})
+          data = {"tag": os.environ["TAG"], "assets": assets,
+                  "notes": json.loads(os.environ["NOTES_JSON"])}
+          print(json.dumps(data, ensure_ascii=False))
+          PYEOF
+          cat /tmp/releases.json
+          {"tag":"${TAG}","assets":[{"name":"Windows","file":"Moisten-${VER}-Windows.exe","size":${WIN_SIZE}},{"name":"macOS","file":"Moisten-${VER}-macOS.pkg","size":${MAC_SIZE}}$( [ "$MAC_ZIP_SIZE" != "0" ] && echo ",\"name\":\"macOS-zip\",\"file\":\"Moisten-${VER}-macOS.zip\",\"size\":${MAC_ZIP_SIZE}" | sed 's/name/{"name/; s/size":/size":/' )],"notes":${NOTES_JSON}}
           EOF
           gh api repos/$RELEASE_REPO/contents/releases.json \
             --method PUT \
