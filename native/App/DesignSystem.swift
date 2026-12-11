@@ -139,6 +139,25 @@ struct StatColumn: View {
     var spark: [Double]? = nil
     var barLeft: String = ""
     var showViewAll: Bool = true
+    /// 文字型值（如"已开启""Chrome"）用较小的字号，避免挤压布局
+    private var isNumeric: Bool {
+        value.rangeOfCharacter(from: CharacterSet(charactersIn: "0123456789—")) != nil
+        && !value.contains("开") && !value.contains("关闭")
+    }
+    private var valueFont: Font {
+        if value == "—" { return .system(size: 40, weight: .medium).monospacedDigit() }
+        if isNumeric {
+            // 纯数字（可能含 . - % 等）
+            let onlyDigits = value.allSatisfy {
+                $0.isNumber || ".,-–—%".contains($0)
+            }
+            if onlyDigits {
+                return .system(size: 40, weight: .medium).monospacedDigit()
+            }
+        }
+        // 文字型：22px
+        return .system(size: 22, weight: .semibold)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -150,10 +169,11 @@ struct StatColumn: View {
 
                 // 数字 + 迷你图同一行（对应原型：图在数字右侧、底部对齐）
                 HStack(alignment: .bottom, spacing: 8) {
+                    // 统一的数字行高度，保证文字型与数字型卡片视觉一致
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(value)
-                            .font(.system(size: 40, weight: .medium).monospacedDigit())
-                            .tracking(-1.4)
+                            .font(valueFont)
+                            .tracking(isNumeric ? -1.4 : -0.3)
                             .foregroundStyle(value == "—" ? DS.C.text3 : DS.C.text)
                             .lineLimit(1)
                             .minimumScaleFactor(0.55)
@@ -173,6 +193,7 @@ struct StatColumn: View {
                             .padding(.bottom, 4)
                     }
                 }
+                .frame(height: 46, alignment: .bottom)
                 .padding(.top, 14)
 
                 Text(foot)
