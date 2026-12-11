@@ -974,12 +974,16 @@ class MacOSDmgPackagingTests(unittest.TestCase):
         except ImportError:  # pragma: no cover
             self.skipTest("未安装 Pillow")
         with Image.open(path) as im:
-            # Finder 按原始像素绘制窗口背景，不会缩放 —— 尺寸必须等于
-            # 窗口尺寸的 2 倍（Retina），否则背景会被裁切/错位。
-            # 窗口 640x440 → 背景 1280x880。
-            self.assertEqual(im.size, (1280, 880),
-                             "背景图必须是窗口的 2 倍尺寸（1280x880），"
-                             "否则 DMG 里背景错位、虚线框跑偏")
+            # Finder 按原始像素绘制窗口背景，不缩放。所以 --window-size
+            # 必须与背景图尺寸一致，否则只显示左上角一块、虚线框被裁掉。
+            self.assertEqual(im.size, (1408, 928),
+                             "背景图应为 1408x928，且 window-size 需与之一致")
+
+    def test_window_size_matches_background(self):
+        """窗口尺寸必须等于背景图尺寸 —— 这是背景不错位的关键。"""
+        text = self._wf()
+        self.assertIn("--window-size 1408 928", text)
+        self.assertNotIn("--window-size 640 440", text)
 
     def test_auto_update_still_prefers_zip(self):
         """自动更新不能改成下载 DMG（DMG 无法静默替换）。"""

@@ -194,16 +194,22 @@ jobs:
           # 失败时回落到 hdiutil，保证一定出包。
           brew install create-dmg || true
           if command -v create-dmg >/dev/null 2>&1; then
+            # 窗口尺寸必须与背景图一致（1408x928），否则 Finder 只显示
+            # 图片左上角一块，虚线框会跑到画面外或被裁掉。
+            # 图标坐标直接对齐背景图里实测的虚线框中心：
+            #   左框 (482,438)  右框 (925,437)  箭头 (704,453)
+            # 注意 create-dmg 的坐标是「绘图区」左上角为原点，
+            # 需扣除标题栏高度 28pt。
             create-dmg \
               --volname "Moisten" \
               --volicon "icon.icns" \
               --background "dmg_assets/dmg_background.png" \
               --window-pos 200 120 \
-              --window-size 640 440 \
-              --icon-size 120 \
-              --icon "Moisten.app" 220 200 \
+              --window-size 1408 928 \
+              --icon-size 128 \
+              --icon "Moisten.app" 482 410 \
               --hide-extension "Moisten.app" \
-              --app-drop-link 420 200 \
+              --app-drop-link 925 409 \
               --no-internet-enable \
               "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg" \
               "Moisten.app" || true
