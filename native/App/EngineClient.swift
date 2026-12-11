@@ -81,11 +81,17 @@ final class EngineClient: ObservableObject {
             }
         }
 
+        FileHandle.standardError.write(
+            "[Moisten] 启动引擎: \(launcher) \(proc.arguments?.joined(separator: " ") ?? "")\n"
+                .data(using: .utf8)!)
         do {
             try proc.run()
         } catch {
             state = .failed
             appendLog("引擎启动失败: \(error.localizedDescription)")
+            FileHandle.standardError.write(
+                "[Moisten] 引擎启动失败: \(error.localizedDescription) path=\(executable.path)\n"
+                    .data(using: .utf8)!)
             return
         }
 
@@ -308,6 +314,7 @@ final class EngineClient: ObservableObject {
     // MARK: - 解析 stdout
 
     private func consume(_ data: Data) {
+
         lock.lock()
         buffer.append(data)
         // 按行切分（引擎保证一行一个 JSON）
@@ -326,6 +333,7 @@ final class EngineClient: ObservableObject {
     }
 
     private func handleLine(_ line: String) {
+
         guard let data = line.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return }
