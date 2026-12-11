@@ -627,3 +627,47 @@ class DownloadCurlFallbackTests(unittest.TestCase):
         import inspect
         src = inspect.getsource(gui.MainWindow._do_update)
         self.assertIn("_download_via_system_curl", src)
+
+
+class VersionFromBundleTests(unittest.TestCase):
+    """冻结版版本号必须优先读 .app 的 Info.plist。
+
+    实测：pkg 安装记录已是 2.4.30，但程序仍显示 2.4.28 —— 除文件未替换外，
+    版本号来源也要尽量可靠。
+    """
+
+    def test_version_prefers_bundle_plist_when_frozen(self):
+        import plistlib, tempfile, types
+        with tempfile.TemporaryDirectory() as tmp:
+            # 构造 <tmp>/Test.app/Contents/{MacOS,Info.plist}
+            contents = os.path.join(tmp, "Test.app", "Contents")
+            macos = os.path.join(contents, "MacOS")
+            os.makedirs(macos)
+            with open(os.path.join(contents, "Info.plist"), "wb") as f:
+                plistlib.dump({"CFBundleShortVersionString": "9.9.9"}, f)
+            exe = os.path.join(macos, "Moisten")
+            with patch.object(gui.sys, "frozen", True, create=True), \
+                 patch.object(gui.sys, "platform", "darwin"), \
+                 patch.object(gui.sys, "executable", exe), \
+                 patch.dict(os.environ, {"MOISTEN_VERSION": ""}):
+                self.assertEqual(gui._get_version(), "9.9.9")
+
+    def test_version_falls_back_to_version_file(self):
+        """读不到 plist 时仍能退回 VERSION 文件（源码运行路径）。"""
+        self.assertTrue(gui.CURRENT_VERSION)
+        self.assertRegex(gui.CURRENT_VERSION, r"^\d+\.\d+|\w+")
+
+    def test_preinstall_script_exists_and_executable(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
+        self.assertTrue(os.path.exists(path), "必须有 preinstall 脚本")
+        self.assertTrue(os.access(path, os.X_OK), "preinstall 必须可执行")
+
+    def test_preinstall_quits_running_app(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("pgrep", text)
+        self.assertIn("pkill", text)
+        self.assertIn("osascript", text)

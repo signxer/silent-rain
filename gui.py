@@ -478,16 +478,48 @@ class _HeroCard(QFrame):
 
 
 def _get_version():
-    """获取版本号：环境变量 > VERSION文件 > 默认"""
-    # 构建时通过环境变量注入
+    """获取版本号。
+
+    优先级：环境变量 > **macOS bundle 的 Info.plist** > VERSION 文件 > dev。
+    Info.plist 优先的原因是：它由打包流程写入且随 .app 一起替换，
+    不会像 VERSION 文件那样因为解压目录/残留而读到旧值。
+    """
+    # 1) 构建时通过环境变量注入
     v = os.environ.get("MOISTEN_VERSION", "")
     if v:
         return v.lstrip("v")
-    # 从VERSION文件读取
-    vf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
-    if os.path.exists(vf):
-        with open(vf, encoding="utf-8") as f:
-            return f.read().strip().lstrip("v")
+
+    # 2) 冻结版：读 .app/Contents/Info.plist（最可信）
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        try:
+            import plistlib
+            exe = os.path.abspath(sys.executable)
+            for _ in range(3):                       # MacOS -> Contents -> .app
+                exe = os.path.dirname(exe)
+            plist = os.path.join(exe, "Contents", "Info.plist")
+            if os.path.exists(plist):
+                with open(plist, "rb") as f:
+                    data = plistlib.load(f)
+                pv = str(data.get("CFBundleShortVersionString") or "").strip()
+                if pv and pv.lower() != "0.0.0":
+                    return pv.lstrip("v")
+        except Exception:
+            pass
+
+    # 3) VERSION 文件（源码运行 / 兜底）
+    for base in (os.path.dirname(os.path.abspath(__file__)),
+                 getattr(sys, "_MEIPASS", "")):
+        if not base:
+            continue
+        vf = os.path.join(base, "VERSION")
+        if os.path.exists(vf):
+            try:
+                with open(vf, encoding="utf-8") as f:
+                    val = f.read().strip().lstrip("v")
+                if val:
+                    return val
+            except Exception:
+                pass
     return "dev"
 
 CURRENT_VERSION = _get_version()

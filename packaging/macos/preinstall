@@ -1,0 +1,35 @@
+#!/bin/bash
+# 安装前先退出正在运行的 Moisten。
+#
+# 为什么需要：macOS 的 installer 在目标 .app 正在运行时，无法替换其文件，
+# 但**安装记录依然会写成功**（pkgutil --pkg-info 显示新版本，实际文件还是旧的）。
+# 用户于是遇到"装了新版、程序仍显示旧版本号"。
+# 这里在文件写入前把旧进程退出，保证覆盖成功。
+set -e
+
+APP_NAME="Moisten"
+APP_PATH="/Applications/Moisten.app"
+
+is_running() {
+  /usr/bin/pgrep -x "$APP_NAME" >/dev/null 2>&1
+}
+
+if is_running; then
+  echo "检测到 Moisten 正在运行，正在退出以便覆盖安装..."
+  # 先礼后兵：TERM → 等待 → KILL
+  /usr/bin/osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    is_running || break
+    sleep 0.5
+  done
+  if is_running; then
+    /usr/bin/pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  if is_running; then
+    /usr/bin/pkill -9 -x "$APP_NAME" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+fi
+
+exit 0

@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.4.31
+- fix(macos): **装了新版却显示旧版本号**。实测：`pkgutil --pkg-info` 显示 2.4.30，但 `/Applications/Moisten.app/Contents/Info.plist` 仍是 2.4.28，结构也还是旧 onefile —— 即 **pkg 安装记录登记成功了，文件却没被替换**。原因是 macOS installer 在目标 `.app` 正在运行时无法覆盖其文件，但**安装记录照写**
+- fix(macos): 新增 `packaging/macos/preinstall` —— 安装前强制退出运行中的 Moisten（osascript quit → 等待 → TERM → KILL），保证文件能被正常覆盖
+- fix(macos): `postinstall` 增加兜底清理：再次确认进程已退出，并输出可执行文件大小便于核对结构（onefile≈78MB / onedir≈11MB）
+- 注意：本修复只对 **v2.4.31 及以后** 的 pkg 生效；安装 v2.4.31 时若旧版仍在运行，仍建议先手动退出
+
 ## 2.4.30
 - perf(macos): **启动慢**（点图标要等很久）。根因是 macOS 用 `-F`（onefile 单文件）打包：78MB 全部塞进一个可执行文件，**每次启动都要先解压到临时目录**再加载。现改为 `-D`（onedir）——可执行文件仅 11MB，依赖平铺在 `Contents/Frameworks/`，**无需解压、直接加载**，启动明显变快
 - fix(macos): 打包流程简化。PyInstaller 6.x 用 `-D -w` 会直接产出完整 `.app`（含 MacOS/Frameworks/Info.plist/签名），CI 直接采用它，不再手工拼装，避免路径与签名出错；保留图标 icns/png 复制与 Info.plist 关键键补全（走 PlistBuddy，兼容已有键）
