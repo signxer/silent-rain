@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.4.35
+- fix(macos): **pkg 装了但文件完全没替换**（安装记录显示 2.4.34、实际仍是 2.4.28、结构还是旧 onefile）。排查 pkg 的 `PackageInfo` 发现：
+  ```
+  <relocate><bundle id="Moisten"/></relocate>
+  ```
+  pkgbuild 自动探测到 root 中的 `.app` bundle 后写入了重定位段。即使 `relocatable="false"`，当 `/Applications/Moisten.app` **已存在同 id 的 bundle** 时，installer 仍可能判定"已安装"而跳过文件写入 —— 但安装记录照写成功
+- fix(macos): `preinstall` 现在会**先退出进程、再彻底删除旧 `/Applications/Moisten.app`**，强制 installer 走"全新建"路径，避免重定位/合并导致的静默跳过
+
 ## 2.4.34
 - fix(release): **发布流程失败（exit 127: `tag:v2.4.33: command not found`）**。v2.4.33 改动 `releases.json` 生成方式时，旧的 heredoc 残留了一行裸 JSON 在脚本里，bash 把它当成命令执行，导致 `Sync to release repo` 整个失败 —— 发布页因此没有更新到 .zip
 - test(release): 新增发布脚本卫生检查：扫描 workflow 里是否存在裸 JSON 行（会被 shell 误执行）、YAML 可解析、releases.json 必须由 Python 生成。这类问题隐蔽且致命，加测试锁死

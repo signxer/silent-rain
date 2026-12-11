@@ -672,6 +672,21 @@ class VersionFromBundleTests(unittest.TestCase):
         self.assertIn("pkill", text)
         self.assertIn("osascript", text)
 
+    def test_preinstall_removes_old_bundle(self):
+        """必须删除旧 .app —— 否则 installer 可能因 bundle 重定位而跳过安装。
+
+        实测：pkgutil 显示 2.4.34 已装，但文件仍是 2.4.28，
+        PackageInfo 里存在 <relocate><bundle id="Moisten"/></relocate>。
+        """
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("rm -rf", text)
+        self.assertIn("APP_PATH", text)
+        # 删除必须发生在退出之后（先退进程再删文件）
+        self.assertLess(text.find("pkill"), text.find("rm -rf"))
+
 
 class MacOSZipUpdateTests(unittest.TestCase):
     """免密更新：zip 解压替换 .app，不弹系统授权框。"""
