@@ -1,22 +1,20 @@
 #!/bin/bash
-# 安装前：退出运行中的 Moisten，并**彻底删除旧 .app**。
+# 安装前：只退出运行中的 Moisten，**绝不删除** .app。
 #
-# 为什么必须删除而不是覆盖：
-# macOS 的 installer 在目标 .app 已存在时，可能因为 bundle 重定位
-# （PackageInfo 里的 <relocate>）或旧结构残留而"跳过安装"——
-# 表现为安装记录更新成功（pkgutil 显示新版本）但文件完全没变。
-# 我们实测遇到过多次。直接删掉旧的，installer 就只会做全新建，最可靠。
+# 教训：曾在这里 `rm -rf /Applications/Moisten.app`，想强制 installer
+# 走"全新建"以绕开 bundle 重定位。结果 installer 一旦失败，应用就直接
+# 消失、用户无应用可用 —— 这是不可接受的。删除操作必须在确认新包已
+# 就绪后才做，属于安装器的职责，不应该由我们的脚本抢做。
 set -e
 
 APP_NAME="Moisten"
-APP_PATH="/Applications/Moisten.app"
 
 is_running() {
   /usr/bin/pgrep -x "$APP_NAME" >/dev/null 2>&1
 }
 
 if is_running; then
-  echo "检测到 Moisten 正在运行，正在退出..."
+  echo "检测到 Moisten 正在运行，正在退出以便覆盖安装..."
   /usr/bin/osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     is_running || break
@@ -30,12 +28,6 @@ if is_running; then
     /usr/bin/pkill -9 -x "$APP_NAME" >/dev/null 2>&1 || true
     sleep 1
   fi
-fi
-
-# 彻底删除旧包，确保 installer 走"全新建"而不是"合并/跳过"
-if [ -d "$APP_PATH" ]; then
-  echo "清理旧版本: $APP_PATH"
-  /bin/rm -rf "$APP_PATH" || true
 fi
 
 exit 0

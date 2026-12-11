@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.4.36
+- **回滚危险改动**：v2.4.35 的 `preinstall` 会 `rm -rf /Applications/Moisten.app` 想强制 installer 全新建，结果 installer 失败时**应用被删除且没装回来**（用户遭遇"应用直接没了"）。该删除操作已移除 —— 删除不该由我们的脚本抢做
+- fix(macos): **改用 `pkgbuild --component` 打包**。原 `--root` 方式会写入
+  ```
+  <relocate><bundle id="Moisten"/></relocate>
+  ```
+  当目标已存在同 id 的 bundle 时，installer 判定"已安装"而**跳过文件写入**，安装记录却照写成功 —— 这正是"装了新版、程序仍是旧版"的真正根因。`--component` 不产生 relocate 段
+- test(ci): CI 增加校验，打包后解包 `PackageInfo`，若含 `<relocate>` 直接失败，防止问题复发
+
 ## 2.4.35
 - fix(macos): **pkg 装了但文件完全没替换**（安装记录显示 2.4.34、实际仍是 2.4.28、结构还是旧 onefile）。排查 pkg 的 `PackageInfo` 发现：
   ```

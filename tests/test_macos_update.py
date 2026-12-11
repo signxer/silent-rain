@@ -672,20 +672,21 @@ class VersionFromBundleTests(unittest.TestCase):
         self.assertIn("pkill", text)
         self.assertIn("osascript", text)
 
-    def test_preinstall_removes_old_bundle(self):
-        """必须删除旧 .app —— 否则 installer 可能因 bundle 重定位而跳过安装。
+    def test_preinstall_does_not_delete_old_bundle(self):
+        """preinstall 禁止删除 .app。
 
-        实测：pkgutil 显示 2.4.34 已装，但文件仍是 2.4.28，
-        PackageInfo 里存在 <relocate><bundle id="Moisten"/></relocate>。
+        曾经在这里 rm -rf 想绕开 bundle 重定位，结果 installer 失败后
+        应用直接消失、用户无应用可用。正确做法是改打包方式（--component）
+        消除 relocate 段，而不是靠删目录。
         """
         path = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), "packaging", "macos", "preinstall")
         with open(path, encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("rm -rf", text)
-        self.assertIn("APP_PATH", text)
-        # 删除必须发生在退出之后（先退进程再删文件）
-        self.assertLess(text.find("pkill"), text.find("rm -rf"))
+            lines = f.readlines()
+        code = "".join(ln for ln in lines if not ln.strip().startswith("#"))
+        self.assertNotIn("rm -rf", code, "preinstall 不得删除 .app")
+        # 仍必须处理"退出运行中实例"
+        self.assertIn("pkill", code)
 
 
 class MacOSZipUpdateTests(unittest.TestCase):
@@ -841,3 +842,45 @@ class ReleaseScriptHygieneTests(unittest.TestCase):
         text = self._wf()
         self.assertIn("python3 - > /tmp/releases.json", text)
         self.assertIn("zip_size > 0", text)
+
+
+class PkgRelocateTests(unittest.TestCase):
+    """pkg 不得含 <relocate> 段 —— 否则覆盖安装可能被 installer 跳过。
+
+    实测：装 2.4.34/2.4.35 时 pkgutil 显示已装，但 /Applications 里仍是旧
+    文件。根因是 pkgbuild --root 写入的
+        <relocate><bundle id="Moisten"/></relocate>
+    让 installer 在目标已存在同 id bundle 时跳过写入。
+    """
+
+    def _wf(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_pkgbuild_uses_component_not_root(self):
+        text = self._wf()
+        self.assertIn("--component Moisten.app", text,
+                      "必须用 --component（--root 会产生 relocate 段）")
+        self.assertIn("--install-location /Applications", text)
+
+    def test_no_pkgroot_usage(self):
+        text = self._wf()
+        self.assertNotIn("--root pkgroot", text)
+
+    def test_ci_verifies_no_relocate(self):
+        text = self._wf()
+        self.assertIn("<relocate>", text, "CI 应校验包里无 relocate 段")
+        self.assertIn("::error::", text)
+
+    def test_preinstall_never_deletes_app(self):
+        """preinstall 绝不能删除 .app —— 一旦安装失败应用就没了。"""
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        code = [ln for ln in lines if not ln.strip().startswith("#")]
+        joined = "".join(code)
+        self.assertNotIn("rm -rf", joined,
+                         "preinstall 里不得 rm -rf（安装失败会导致应用消失）")
