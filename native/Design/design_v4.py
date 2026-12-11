@@ -4,7 +4,7 @@
 
 侧栏
   宽度 232；背景 rgba(246,246,248,.72) 毛玻璃
-  LOGO 32×32 圆角 9，深青绿渐变 #2BA88F → #1E8A75
+  LOGO 32×32 圆角 9，深青绿渐变 #2B83F6 → #0D5CC4
   “Vitaly” 17px/600
   搜索框 全宽、高 32、圆角 8、白底、内含 ⌘K 提示
   分组标题 11px/600 全大写 letter-spacing .08em 灰 #8E8E93
@@ -33,7 +33,7 @@
   标题 15px/600 + 可选说明 12.5px 灰
 
 配色
-  强调绿 #2BA88F（品牌）
+  强调绿 #2B83F6（品牌）
   橙 #F5843C / 黄 #F5B942 / 绿 #23B26D / 红 #E0596B
 """
 import pathlib
@@ -53,8 +53,9 @@ CSS = r"""
   --t3: #8E8E93;
   --t4: #AEAEB2;
   /* 品牌 & 语义 */
-  --brand: #2BA88F;
-  --brand-dark: #1E8A75;
+  --brand: #2B83F6;        /* Python 版主色 */
+  --brand-dark: #0D5CC4;
+  --brand-teal: #2ECFCB;   /* icon 右页青 */
   --orange: #F5843C;
   --yellow: #F5B942;
   --green: #23B26D;
@@ -88,9 +89,9 @@ body{
 .brand{display:flex;align-items:center;gap:10px;padding:0 4px 16px;}
 .logo{
   width:32px;height:32px;border-radius:9px;flex:none;
-  background:linear-gradient(145deg,var(--brand),var(--brand-dark));
+  background:linear-gradient(145deg,#46A5F7,#2B83F6);
   display:grid;place-items:center;
-  box-shadow:0 1px 3px rgba(43,168,143,.30), inset 0 .5px 0 rgba(255,255,255,.35);
+  box-shadow:0 1px 3px rgba(43,131,246,.32), inset 0 .5px 0 rgba(255,255,255,.35);
 }
 .logo svg{width:16px;height:16px;}
 .bname{font-size:17px;font-weight:600;letter-spacing:-0.02em;}
@@ -173,9 +174,14 @@ body{
 .topbar .right{margin-left:auto;display:flex;align-items:center;gap:8px;}
 .tsearch{
   display:flex;align-items:center;gap:7px;height:32px;padding:0 11px;
-  border-radius:var(--r-sm);border:1px solid var(--card-border);
-  background:#fff;font-size:13px;color:var(--t3);
+  border-radius:var(--r-sm);font-size:13px;color:var(--t3);
   width:190px;white-space:nowrap;overflow:hidden;
+  background:rgba(255,255,255,.70);
+  -webkit-backdrop-filter:blur(20px) saturate(180%);
+  backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid rgba(255,255,255,.60);
+  box-shadow:0 0 0 0.5px rgba(0,0,0,.05), inset 0 1px 0 rgba(255,255,255,.90),
+             0 1px 3px rgba(0,0,0,.05);
 }
 .tbtn{width:32px;height:32px;border-radius:var(--r-sm);border:1px solid var(--card-border);
   background:#fff;display:grid;place-items:center;color:var(--t2);}
@@ -186,11 +192,28 @@ body{
 .ph .ps{font-size:14px;color:var(--t2);margin-top:3px;letter-spacing:-0.003em;}
 
 /* ══ 指标卡组：一个整卡 + 竖线分隔 ══ */
-.statgroup{
-  display:flex;border:1px solid var(--card-border);border-radius:var(--r-card);
-  overflow:hidden;margin-bottom:14px;background:#fff;
+.statgroup{position:relative;
+  display:flex;border-radius:var(--r-card);
+  overflow:hidden;margin-bottom:14px;
+  background:rgba(255,255,255,.62);
+  -webkit-backdrop-filter:blur(30px) saturate(200%);
+  backdrop-filter:blur(30px) saturate(200%);
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:
+    0 0 0 0.5px rgba(0,0,0,.055),
+    inset 0 1px 0 rgba(255,255,255,.85),
+    inset 0 -1px 0 rgba(0,0,0,.025),
+    0 2px 10px rgba(0,0,0,.05),
+    0 10px 30px -12px rgba(0,0,0,.10);
 }
-.scol{
+/* 顶部玻璃反光 */
+.statgroup::before{
+  content:'';position:absolute;left:0;right:0;top:0;height:46%;pointer-events:none;
+  border-radius:var(--r-card) var(--r-card) 0 0;
+  background:linear-gradient(180deg,rgba(255,255,255,.42) 0%,rgba(255,255,255,0) 100%);
+  mix-blend-mode:overlay;
+}
+.scol{position:relative;
   flex:1;min-width:0;display:flex;flex-direction:column;
   border-right:1px solid var(--card-border);
 }
@@ -212,7 +235,7 @@ body{
 /* 底栏：浅灰底条 + View All */
 .scol .bar{
   display:flex;align-items:center;gap:8px;
-  padding:7px 17px;background:var(--card-subtle);
+  padding:7px 17px;background:rgba(0,0,0,.028);
   border-top:1px solid var(--card-border);
   font-size:12px;color:var(--t3);
 }
@@ -223,8 +246,19 @@ body{
 
 /* ══ 卡片 ══ */
 .card{
-  background:#fff;border:1px solid var(--card-border);
   border-radius:var(--r-card);padding:16px 18px;
+}
+.card.glass, .card{
+  background:rgba(255,255,255,.62);
+  -webkit-backdrop-filter:blur(30px) saturate(200%);
+  backdrop-filter:blur(30px) saturate(200%);
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:
+    0 0 0 0.5px rgba(0,0,0,.055),
+    inset 0 1px 0 rgba(255,255,255,.85),
+    inset 0 -1px 0 rgba(0,0,0,.025),
+    0 2px 10px rgba(0,0,0,.05),
+    0 10px 30px -12px rgba(0,0,0,.10);
 }
 .card + .card{margin-top:12px;}
 .ch{display:flex;align-items:flex-start;gap:8px;margin-bottom:14px;}
@@ -235,8 +269,12 @@ body{
 /* 卡片内筛选按钮（Today ▾） */
 .pill-btn{
   height:28px;padding:0 10px;border-radius:var(--r-sm);
-  border:1px solid var(--card-border);background:#fff;
   display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--t1);
+  background:rgba(255,255,255,.72);
+  -webkit-backdrop-filter:blur(20px) saturate(180%);
+  backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid rgba(255,255,255,.60);
+  box-shadow:0 0 0 0.5px rgba(0,0,0,.05), inset 0 1px 0 rgba(255,255,255,.90);
 }
 
 /* 网格 */
@@ -293,10 +331,20 @@ body{
 
 /* ══ 设置块 ══ */
 .sblock{
-  background:#fff;border:1px solid var(--card-border);border-radius:var(--r-card);
-  padding:16px 18px;display:flex;flex-direction:column;gap:10px;
+  border-radius:var(--r-card);padding:16px 18px;
+  display:flex;flex-direction:column;gap:10px;
+  background:rgba(255,255,255,.62);
+  -webkit-backdrop-filter:blur(30px) saturate(200%);
+  backdrop-filter:blur(30px) saturate(200%);
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:
+    0 0 0 0.5px rgba(0,0,0,.055),
+    inset 0 1px 0 rgba(255,255,255,.85),
+    inset 0 -1px 0 rgba(0,0,0,.025),
+    0 2px 10px rgba(0,0,0,.05),
+    0 10px 30px -12px rgba(0,0,0,.10);
 }
-.sblock.hl{border-color:rgba(43,168,143,.5);box-shadow:0 0 0 3px rgba(43,168,143,.08);}
+.sblock.hl{border-color:rgba(43,131,246,.5);box-shadow:0 0 0 3px rgba(43,131,246,.08);}
 .sblock .ico{
   width:32px;height:32px;border-radius:9px;display:grid;place-items:center;
 }
@@ -315,15 +363,24 @@ body{
   transition:left 200ms cubic-bezier(.32,.72,0,1);}
 .switch.on::after{left:18px;}
 
-.seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--card-subtle);
-  border:1px solid var(--card-border);}
+.seg{display:inline-flex;padding:2px;border-radius:8px;
+  background:rgba(255,255,255,.55);
+  -webkit-backdrop-filter:blur(16px) saturate(170%);
+  backdrop-filter:blur(16px) saturate(170%);
+  border:1px solid rgba(255,255,255,.60);
+  box-shadow:0 0 0 0.5px rgba(0,0,0,.045), inset 0 1px 0 rgba(255,255,255,.85);}
 .seg span{padding:4px 12px;border-radius:6px;font-size:12.5px;color:var(--t2);}
 .seg span.on{background:#fff;color:var(--t1);font-weight:500;
   box-shadow:0 1px 2px rgba(0,0,0,.07);}
 
 .field{
-  height:30px;border-radius:var(--r-sm);border:1px solid var(--card-border);
-  background:#fff;padding:0 10px;font:13px -apple-system,"PingFang SC";
+  height:30px;border-radius:var(--r-sm);
+  background:rgba(255,255,255,.72);
+  -webkit-backdrop-filter:blur(16px) saturate(170%);
+  backdrop-filter:blur(16px) saturate(170%);
+  border:1px solid rgba(255,255,255,.60);
+  box-shadow:0 0 0 0.5px rgba(0,0,0,.05), inset 0 1px 0 rgba(255,255,255,.90);
+  padding:0 10px;font:13px -apple-system,"PingFang SC";
   color:var(--t1);flex:1;min-width:0;letter-spacing:-0.004em;
 }
 .field::placeholder{color:var(--t4);}
@@ -341,12 +398,12 @@ body{
   font:13px -apple-system,"PingFang SC";letter-spacing:-0.004em;
 }
 .btn.primary{background:var(--brand);color:#fff;border-color:transparent;font-weight:500;
-  box-shadow:0 1px 3px rgba(43,168,143,.35);}
+  box-shadow:0 1px 3px rgba(43,131,246,.35);}
 
 .chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;
   font-size:11.5px;font-weight:500;letter-spacing:-0.002em;}
 .chip.ok{background:rgba(35,178,109,.12);color:#1B9E33;}
-.chip.live{background:rgba(43,168,143,.12);color:var(--brand-dark);}
+.chip.live{background:rgba(43,131,246,.12);color:var(--brand-dark);}
 .chip.wait{background:var(--card-subtle);color:var(--t2);border:1px solid var(--card-border);}
 .chip.warn{background:rgba(245,132,60,.12);color:#C96A22;}
 
@@ -354,11 +411,18 @@ body{
 .hero{
   border:1px solid var(--card-border);border-radius:var(--r-card);
   padding:18px 20px;display:flex;align-items:center;gap:16px;
-  background:linear-gradient(105deg,#F4FBF9 0%,#FAFEFD 52%,#F2FAF8 100%);
+  background:linear-gradient(105deg,rgba(43,131,246,.075) 0%,rgba(46,207,203,.055) 52%,rgba(43,131,246,.045) 100%);
+  -webkit-backdrop-filter:blur(30px) saturate(200%);
+  backdrop-filter:blur(30px) saturate(200%);
+  box-shadow:
+    0 0 0 0.5px rgba(0,0,0,.055),
+    inset 0 1px 0 rgba(255,255,255,.80),
+    0 2px 10px rgba(0,0,0,.05),
+    0 10px 30px -12px rgba(0,0,0,.10);
   margin-bottom:14px;position:relative;overflow:hidden;
 }
 .hero .g{position:absolute;right:-40px;top:-60px;width:220px;height:220px;border-radius:50%;
-  background:radial-gradient(circle,rgba(43,168,143,.10),transparent 70%);}
+  background:radial-gradient(circle,rgba(43,131,246,.10),transparent 70%);}
 .hero .ib{
   width:44px;height:44px;border-radius:11px;flex:none;display:grid;place-items:center;
   background:#fff;border:1px solid var(--card-border);
@@ -372,7 +436,7 @@ body{
 .hero .go{
   margin-left:auto;height:36px;padding:0 22px;border-radius:var(--r-ctrl);
   border:none;background:var(--brand);color:#fff;font:600 13.5px -apple-system,"PingFang SC";
-  box-shadow:0 2px 8px rgba(43,168,143,.32);
+  box-shadow:0 2px 8px rgba(43,131,246,.32);
 }
 
 /* 流程步骤 */
@@ -395,32 +459,40 @@ body{
 """
 
 # ── 图标（线性，参考图风格）──────────────────────────────
+# 辅助图标：使用 Apple SF Symbols（通过 emoji 无法表达，这里用 SVG 精确复刻
+# SF Symbols 的几何形态；SwiftUI 端直接用 Image(systemName:)）
+# 品牌美术资源（Logo、水波）来自 Python 版。
 I = {
-    "chart":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
-    "layers": '<svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="M2 13l10 5 10-5"/></svg>',
-    "check":  '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/></svg>',
-    "user":   '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
-    "gear":   '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>',
-    "circle": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v9h9"/></svg>',
-    "book":   '<svg viewBox="0 0 24 24"><path d="M4 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H4V4Z"/><path d="M20 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H20V4Z"/></svg>',
-    "search": '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
-    "bell":   '<svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
-    "clock":  '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-    "globe":  '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/></svg>',
-    "moon":   '<svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>',
-    "key":    '<svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 8-8M17 4l3 3M14 7l3 3"/></svg>',
-    "spark":  '<svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/></svg>',
-    "chip":   '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg>',
-    "folder": '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>',
-    "repeat": '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
-    "target": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>',
-    "lock":   '<svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
-    "bolt":   '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
-    "wave":   '<svg viewBox="0 0 24 24"><path d="M2 9c2.5-3 5-3 7.5 0S15 12 17.5 9 22 6 22 9"/><path d="M2 15c2.5-3 5-3 7.5 0S15 18 17.5 15 22 12 22 15"/></svg>',
-    "scale":  '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5"/><path d="M4 4l6 6M20 20l-6-6"/></svg>',
-    "down":   '<svg viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>',
-    "arrow":  '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
-    "panel":  '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>',
+    # 侧栏导航（SF Symbols 同名）
+    "chart":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V10M9 20V4M15 20v-6M21 20H3"/></svg>',
+    "layers": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="M3 13l9 5 9-5"/></svg>',
+    "check":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m8 12 2.8 2.8L16 9"/></svg>',
+    "user":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c0-3.6 3.4-6.5 7.5-6.5s7.5 2.9 7.5 6.5"/></svg>',
+    "gear":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.8M12 18.7v2.8M2.5 12h2.8M18.7 12h2.8M5.4 5.4l2 2M16.6 16.6l2 2M18.6 5.4l-2 2M7.4 16.6l-2 2"/></svg>',
+    "circle": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v8.5h8.5"/></svg>',
+    # 功能图标（对应 SF Symbols: book.closed / magnifyingglass / bell / clock /
+    # globe / moon / key / sparkles / cpu / folder / repeat / target / lock /
+    # bolt / water.waves / arrow.up.left.and.arrow.down.right / arrow.down.circle /
+    # arrow.right / sidebar.left）
+    "book":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h6.5A2.5 2.5 0 0 1 13 7v13a2.2 2.2 0 0 0-2.2-2.2H4V4.5Z"/><path d="M20 4.5h-6.5A2.5 2.5 0 0 0 11 7v13a2.2 2.2 0 0 1 2.2-2.2H20V4.5Z"/></svg>',
+    "search": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.7-4.7"/></svg>',
+    "bell":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>',
+    "clock":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.2l3.2 2"/></svg>',
+    "globe":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.2 2.6 2.2 14 0 17M12 3.5c-2.2 2.6-2.2 14 0 17"/></svg>',
+    "moon":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 13.2A8.5 8.5 0 1 1 10.8 3.5a6.6 6.6 0 0 0 9.7 9.7Z"/></svg>',
+    "key":    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.8" cy="15.2" r="4.2"/><path d="m10.8 12.2 8-8M16.5 4.5l3 3M14 7l3 3"/></svg>',
+    "spark":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 13.6 9 19 10.5 13.6 12 12 17.5 10.4 12 5 10.5 10.4 9 12 3.5Z"/><path d="M18 16.5l.7 2.3 2.3.7-2.3.7-.7 2.3-.7-2.3-2.3-.7 2.3-.7.7-2.3Z"/></svg>',
+    "chip":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3.5v3.5M14 3.5v3.5M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></svg>',
+    "folder": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h3.8l1.8 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V7.5Z"/></svg>',
+    "repeat": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3.5l3.5 3.5L17 10.5"/><path d="M3.5 11.5V9.5a2.5 2.5 0 0 1 2.5-2.5h14.5"/><path d="M7 20.5 3.5 17 7 13.5"/><path d="M20.5 12.5v2a2.5 2.5 0 0 1-2.5 2.5H3.5"/></svg>',
+    "target": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/></svg>',
+    "lock":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/><path d="M8 10V7.2a4 4 0 0 1 8 0V10"/></svg>',
+    "bolt":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5 5 13.5h6l-1 8 8.5-11h-6l1-8Z"/></svg>',
+    "wave":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9c2.4-2.8 4.8-2.8 7.2 0s4.8 2.8 7.2 0 4.8-2.8 4.6 0"/><path d="M2.5 15c2.4-2.8 4.8-2.8 7.2 0s4.8 2.8 7.2 0 4.8-2.8 4.6 0"/></svg>',
+    "scale":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5H4.5V9M20 15v4.5h-4.5"/><path d="m4.5 4.5 6.5 6.5M20 20l-6.5-6.5"/></svg>',
+    "down":   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M7 12l5 5 5-5M4.5 20.5h15"/></svg>',
+    "arrow":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M12.5 6l6 6-6 6"/></svg>',
+    "panel":  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg>',
 }
 
 BRAND_LOGO = ('<svg viewBox="0 0 24 24" fill="none">'
@@ -559,7 +631,7 @@ DASHBOARD = f"""
         <td class="r up num">12 分钟</td>
       </tr>
       <tr>
-        <td><span class="dot" style="background:#2BA88F"></span>个人信息保护实务</td>
+        <td><span class="dot" style="background:#2B83F6"></span>个人信息保护实务</td>
         <td><span class="chip live">学习中</span></td>
         <td class="r num">46%</td>
         <td class="r num" style="color:#8E8E93">剩 18 分钟</td>
@@ -589,7 +661,7 @@ ACCOUNT = f"""
 
 <div class="card" style="display:flex;align-items:center;gap:14px">
   <div style="width:48px;height:48px;border-radius:50%;
-    background:linear-gradient(145deg,#2BA88F,#1E8A75);display:grid;place-items:center;
+    background:linear-gradient(145deg,#2B83F6,#0D5CC4);display:grid;place-items:center;
     color:#fff;font-size:19px;font-weight:600;flex:none">曹</div>
   <div>
     <div style="font-size:16px;font-weight:600;letter-spacing:-0.015em">曹书恒</div>
@@ -602,7 +674,7 @@ ACCOUNT = f"""
 
 <div class="grid2e" style="margin-top:12px">
   <div class="sblock">
-    <div class="ico" style="background:rgba(43,168,143,.11);color:#1E8A75">{I['user']}</div>
+    <div class="ico" style="background:rgba(43,131,246,.11);color:#0D5CC4">{I['user']}</div>
     <h3>登录账号</h3>
     <p>用于自动登录建行学习平台</p>
     <div class="ctrl"><input class="field" value="caoshuheng.zj"></div>
@@ -689,7 +761,7 @@ MODE = f"""
 <div class="grid2e">
   <div class="sblock hl">
     <div style="display:flex;align-items:center;gap:10px">
-      <div class="ico" style="background:rgba(43,168,143,.11);color:#1E8A75">{I['repeat']}</div>
+      <div class="ico" style="background:rgba(43,131,246,.11);color:#0D5CC4">{I['repeat']}</div>
       <h3 style="font-size:15px">自动模式</h3>
       <span class="chip live" style="margin-left:auto">当前使用</span>
     </div>
@@ -699,10 +771,10 @@ MODE = f"""
       <span class="chip wait">按目标学时</span>
     </div>
     <div class="ctrl">
-      <div style="flex:1;height:5px;border-radius:3px;background:rgba(43,168,143,.15);overflow:hidden">
-        <div style="width:100%;height:100%;background:#2BA88F"></div>
+      <div style="flex:1;height:5px;border-radius:3px;background:rgba(43,131,246,.15);overflow:hidden">
+        <div style="width:100%;height:100%;background:#2B83F6"></div>
       </div>
-      <span style="font-size:12px;color:#1E8A75;font-weight:500">已启用</span>
+      <span style="font-size:12px;color:#0D5CC4;font-weight:500">已启用</span>
     </div>
   </div>
 
@@ -805,7 +877,7 @@ APPEARANCE = f"""
   </div>
 
   <div class="sblock">
-    <div class="ico" style="background:rgba(43,168,143,.11);color:#1E8A75">{I['wave']}</div>
+    <div class="ico" style="background:rgba(43,131,246,.11);color:#0D5CC4">{I['wave']}</div>
     <h3>侧栏装饰</h3>
     <p>在侧栏底部显示水波纹与品牌签名。</p>
     <div class="ctrl"><span class="switch on"></span>
@@ -894,7 +966,7 @@ def build() -> str:
     </div>
 """ + nav_html + """  </aside>
 
-  <div class="main">
+  <div class="main page-bg">
     <div class="topbar">
       <div class="crumb">
         <span class="p">润物</span>
