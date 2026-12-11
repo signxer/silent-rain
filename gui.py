@@ -599,6 +599,7 @@ _MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",   # 64 位
                  b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",   # 32 位
                  b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")   # universal
 _XAR_MAGIC = b"xar!"          # macOS .pkg 是 xar 归档
+_ZIP_MAGIC = b"PK\x03\x04"    # macOS .zip 更新包（免密替换用）
 
 
 def resolve_required_goal(required_value, last_recorded=0) -> tuple:
@@ -635,6 +636,15 @@ def _looks_like_installer(path) -> bool:
         try:
             with open(path, "rb") as f:
                 return f.read(4) == _XAR_MAGIC
+        except Exception:
+            return False
+    if lowered.endswith(".zip"):
+        # macOS 免密自动更新下载的是 .zip。zip 的魔数是 PK\x03\x04，
+        # 既不是 xar 也不是 Mach-O —— 早先漏判导致 zip 下载后 100% 被判
+        # 「非有效安装包」，表现就是 macOS 永远下载不了更新。
+        try:
+            with open(path, "rb") as f:
+                return f.read(4) == _ZIP_MAGIC
         except Exception:
             return False
     try:

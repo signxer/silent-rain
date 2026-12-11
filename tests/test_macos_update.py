@@ -982,3 +982,39 @@ class MacOSDmgPackagingTests(unittest.TestCase):
         import inspect
         src = inspect.getsource(gui.MainWindow._do_update)
         self.assertIn('download_urls.get("macOS-zip")', src)
+
+
+class ZipInstallerValidationTests(unittest.TestCase):
+    """zip 必须能通过安装包校验 —— 否则 macOS 永远下载不了更新。
+
+    实测症状：macOS 能查到新版本、curl 下载也成功，但下载完立刻报
+    「下载文件校验失败（非有效安装包）」。根因是 _looks_like_installer
+    只认 .pkg 的 xar! 魔数与 PE/Mach-O，不认 zip 的 PK\\x03\\x04。
+    """
+
+    def _write(self, name, data):
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_real_zip_magic_is_accepted(self):
+        p = self._write("a.zip", b"PK\x03\x04" + b"\x00" * 64)
+        self.assertTrue(gui._looks_like_installer(p))
+
+    def test_zip_with_html_is_rejected(self):
+        p = self._write("b.zip", b"<html>404 not found</html>")
+        self.assertFalse(gui._looks_like_installer(p))
+
+    def test_pkg_still_accepted(self):
+        p = self._write("c.pkg", b"xar!" + b"\x00" * 64)
+        self.assertTrue(gui._looks_like_installer(p))
+
+    def test_pkg_with_html_rejected(self):
+        p = self._write("d.pkg", b"<html>404</html>")
+        self.assertFalse(gui._looks_like_installer(p))
+
+    def test_zip_magic_constant_defined(self):
+        self.assertEqual(gui._ZIP_MAGIC, b"PK\x03\x04")
