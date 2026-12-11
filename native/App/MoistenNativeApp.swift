@@ -1,0 +1,266 @@
+import SwiftUI
+
+/// 原生主界面。
+///
+/// 相比 Python/Qt 版的关键收益：
+/// - 红绿灯、标题栏、Dock 全部由系统绘制（macOS 26/27 原生 Liquid Glass）；
+/// - 无需自绘任何窗口装饰，跟随系统浅色/深色/强调色；
+/// - 启动即是原生二进制，没有解释器与 Qt 初始化开销。
+@main
+struct MoistenNativeApp: App {
+    @StateObject private var engine = EngineClient()
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(engine)
+                .frame(minWidth: 900, minHeight: 600)
+        }
+        .windowStyle(.titleBar)          // 原生标题栏（含红绿灯）
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(replacing: .newItem) { }   // 单窗口应用，去掉"新建"
+        }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var engine: EngineClient
+    @State private var selectedTab: Tab = .dashboard
+
+    enum Tab: String, CaseIterable, Identifiable {
+        case dashboard = "概览"
+        case settings = "设置"
+        case logs = "日志"
+        var id: String { rawValue }
+
+        var symbol: String {
+            switch self {
+            case .dashboard: return "book.closed"
+            case .settings: return "gearshape"
+            case .logs: return "text.alignleft"
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(Tab.allCases, selection: Binding(
+                get: { selectedTab },
+                set: { if let v = $0 { selectedTab = v } }
+            )) { tab in
+                Label(tab.rawValue, systemImage: tab.symbol)
+                    .tag(tab)
+            }
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
+            .listStyle(.sidebar)
+        } detail: {
+            Group {
+                switch selectedTab {
+                case .dashboard: DashboardView()
+                case .settings: SettingsView()
+                case .logs: LogsView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle("润物 Moisten")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                EngineStatusPill()
+            }
+        }
+    }
+}
+
+// MARK: - 引擎状态指示
+
+struct EngineStatusPill: View {
+    @EnvironmentObject private var engine: EngineClient
+
+    private var color: Color {
+        switch engine.state {
+        case .ready: return .green
+        case .starting: return .orange
+        case .failed: return .red
+        case .stopped: return .secondary
+        }
+    }
+
+    private var text: String {
+        switch engine.state {
+        case .ready: return "引擎 \(engine.version)"
+        case .starting: return "引擎启动中…"
+        case .failed: return "引擎异常"
+        case .stopped: return "引擎未启动"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+// MARK: - 概览
+
+struct DashboardView: View {
+    @EnvironmentObject private var engine: EngineClient
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                OverviewCard()
+                CapabilityCard()
+            }
+            .padding(24)
+        }
+        .background(.background)
+        .task {
+            // 首次进入时启动引擎并握手
+            if engine.state == .stopped {
+                let script = Self.engineScriptURL()
+                engine.start(executable: script, arguments: [])
+                try? await Task.sleep(for: .milliseconds(400))
+                engine.handshake()
+            }
+        }
+    }
+
+    /// 引擎脚本位置：
+    /// - 打包后：.app/Contents/Resources/engine/engine_bridge.py
+    /// - 开发时：仓库 native/Bridge/engine_bridge.py
+    static func engineScriptURL() -> URL {
+        if let res = Bundle.main.url(forResource: "engine_bridge", withExtension: "py") {
+            return res
+        }
+        if let res = Bundle.main.resourceURL?
+            .appendingPathComponent("engine/engine_bridge.py"),
+           FileManager.default.fileExists(atPath: res.path) {
+            return res
+        }
+        // 开发态：从可执行所在目录向上找 native/Bridge
+        var dir = Bundle.main.bundleURL
+        for _ in 0..<6 {
+            let candidate = dir.appendingPathComponent("native/Bridge/engine_bridge.py")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            dir = dir.deletingLastPathComponent()
+        }
+        return URL(fileURLWithPath: "/dev/null")
+    }
+}
+
+struct OverviewCard: View {
+    @EnvironmentObject private var engine: EngineClient
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("今日概览").font(.title2.weight(.semibold))
+            HStack(spacing: 16) {
+                MetricTile(title: "集中培训", value: "—", unit: "学时", tint: .blue)
+                MetricTile(title: "网络自学", value: "—", unit: "学时", tint: .teal)
+                MetricTile(title: "目标进度", value: "—", unit: "%", tint: .purple)
+            }
+            Text("引擎能力：\(engine.capabilities.joined(separator: "、"))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+struct MetricTile: View {
+    let title: String
+    let value: String
+    let unit: String
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value).font(.system(size: 28, weight: .semibold, design: .rounded))
+                Text(unit).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct CapabilityCard: View {
+    @EnvironmentObject private var engine: EngineClient
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("引擎状态").font(.title3.weight(.semibold))
+            LabeledContent("状态", value: engine.state.rawValue)
+            LabeledContent("版本", value: engine.version)
+            LabeledContent("平台", value: "macOS 原生")
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+// MARK: - 设置 / 日志
+
+struct SettingsView: View {
+    @State private var workers: Double = 5
+    @State private var headless = true
+    @State private var useSystemChrome = true
+
+    var body: some View {
+        Form {
+            Section("学习") {
+                Stepper(value: Binding(get: { Int(workers) },
+                                       set: { workers = Double($0) }),
+                        in: 1...20) {
+                    Text("并发线程：\(Int(workers))")
+                }
+                Toggle("无头模式", isOn: $headless)
+                Toggle("使用系统 Chrome", isOn: $useSystemChrome)
+            }
+            Section("说明") {
+                Text("本页为实验性原生界面原型，配置项尚未接入引擎。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
+    }
+}
+
+struct LogsView: View {
+    @EnvironmentObject private var engine: EngineClient
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(engine.recentLogs.enumerated()), id: \.offset) { idx, line in
+                        Text(line)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .id(idx)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .background(.background.secondary)
+            .onChange(of: engine.recentLogs.count) { _, newValue in
+                if newValue > 0 { proxy.scrollTo(newValue - 1, anchor: .bottom) }
+            }
+        }
+    }
+}

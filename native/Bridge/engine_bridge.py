@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MoistenEngle —— 原生 UI 用的引擎进程。
+
+设计目标
+--------
+SwiftUI 负责界面，本进程负责所有"和平台打交道"的重活（浏览器自动化、
+学时解析、考试答题……），两者通过 **stdin/stdout 上的 JSON-RPC 2.0** 通信。
+
+为什么是子进程而不是内嵌 Python
+------------------------------
+* 崩溃隔离：引擎挂了不会带走 UI；
+* 无需把 Python 运行时塞进 .app（原生包体积可控）；
+* 可直接复用 silent-rain 里已验证的 main.py，不必重写 9000 行。
+
+协议
+----
+请求（每行一个 JSON 对象）::
+
+    {"jsonrpc":"2.0","id":1,"method":"engine.version","params":{}}
+
+响应::
+
+    {"jsonrpc":"2.0","id":1,"result":{...}}
+    {"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"..."}}
+
+事件（无 id，由引擎主动推送，用于日志/进度）::
+
+    {"jsonrpc":"2.0","method":"engine.log","params":{"level":"info","text":"..."}}
+    {"jsonrpc":"2.0","method":"engine.progress","params":{"done":3,"total":10}}
+
+注意：stdout 只用于协议输出，任何调试信息都必须走 stderr，
+否则会污染 JSON 流导致原生端解析失败。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import traceback
+
+# 让本文件能 import 到仓库根的 main.py
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(_HERE))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+
+class EngineBridge:
+    """JSON-RPC 服务端：从 stdin 读请求，往 stdout 写响应/事件。"""
+
+    def __init__(self, stdin=None, stdout=None):
+        self._in = stdin or sys.stdin
+        self._out = stdout or sys.stdout
+        self._lock = threading.Lock()
+        self._learner = None
+        self._methods = {
+            "engine.version": self._m_version,
+            "engine.ping": lambda p: {"pong": True},
+            "engine.capabilities": self._m_capabilities,
+            "learner.init": self._m_learner_init,
+            "learner.login": self._m_learner_login,
+            "learner.study_hours": self._m_study_hours,
+            "learner.close": self._m_learner_close,
+            "study_hours.parse_text": self._m_study_hours_from_text,
+        }
+
+    # ── 输出 ────────────────────────────────────────────────
+    def _write(self, obj: dict):
+        line = json.dumps(obj, ensure_ascii=False)
+        with self._lock:
+            self._out.write(line + "\n")
+            self._out.flush()
+
+    def respond(self, req_id, result=None, error=None):
+        msg = {"jsonrpc": "2.0", "id": req_id}
+        if error is not None:
+            msg["error"] = error
+        else:
+            msg["result"] = result if result is not None else {}
+        self._write(msg)
+
+    def emit(self, method: str, params: dict):
+        """推送事件（没有 id）。"""
+        self._write({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def log(self, text: str, level: str = "info"):
+        self.emit("engine.log", {"level": level, "text": str(text)})
+
+    # ── 分发 ────────────────────────────────────────────────
+    def handle_line(self, line: str) -> bool:
+        """处理一行请求；返回 False 表示要退出。"""
+        line = (line or "").strip()
+        if not line:
+            return True
+        try:
+            req = json.loads(line)
+        except Exception as exc:
+            self.respond(None, error={"code": -32700, "message": f"JSON 解析失败: {exc}"})
+            return True
+
+        method = req.get("method")
+        req_id = req.get("id")
+        params = req.get("params") or {}
+
+        if method == "engine.shutdown":
+            self.respond(req_id, {"ok": True})
+            return False
+
+        fn = self._methods.get(method or "")
+        if fn is None:
+            self.respond(req_id, error={"code": -32601, "message": f"未知方法: {method}"})
+            return True
+
+        try:
+            self.respond(req_id, fn(params))
+        except Exception as exc:
+            self.log(traceback.format_exc(), "error")
+            self.respond(req_id, error={"code": -32603, "message": str(exc)})
+        return True
+
+    def serve(self):
+        for line in self._in:
+            if not self.handle_line(line):
+                break
+
+    # ── 方法实现 ────────────────────────────────────────────
+    def _m_version(self, _params):
+        try:
+            with open(os.path.join(_ROOT, "VERSION"), encoding="utf-8") as f:
+                return {"version": f.read().strip()}
+        except Exception:
+            return {"version": "dev"}
+
+    def _m_capabilities(self, _params):
+        return {
+            "platform": sys.platform,
+            "python": sys.version.split()[0],
+            "features": [
+                "study_hours_parse",   # 纯函数，无需浏览器
+                "learner_automation",  # 需要 Playwright + 登录
+            ],
+        }
+
+    def _m_study_hours_from_text(self, params):
+        """纯函数能力：解析学时文本（不需要浏览器，便于原生端快速验证链路）。"""
+        from study_hours import resolve_study_hours
+        text = params.get("text") or ""
+        dom = params.get("dom")           # 可选：DOM 结构化结果
+        return resolve_study_hours(dom, text)
+
+    def _m_learner_init(self, params):
+        from main import AutoLearner
+        if self._learner is not None:
+            return {"ok": True, "reused": True}
+        self._learner = AutoLearner(
+            headless=bool(params.get("headless", True)),
+            workers=int(params.get("workers", 1)),
+            browser=params.get("browser", "chrome"),
+        )
+        self.log("引擎: AutoLearner 已创建", "info")
+        return {"ok": True, "reused": False}
+
+    def _m_learner_login(self, params):
+        raise NotImplementedError("登录需在后续版本接入（需异步事件循环）")
+
+    def _m_study_hours(self, params):
+        raise NotImplementedError("学时查询需浏览器，后续版本接入")
+
+    def _m_learner_close(self, _params):
+        self._learner = None
+        return {"ok": True}
+
+
+def main():
+    bridge = EngineBridge()
+    bridge.log("引擎已启动", "info")
+    bridge.serve()
+
+
+if __name__ == "__main__":
+    main()

@@ -35,3 +35,8 @@ build/
 
 # mini_login 演示服务的运行时数据
 mini_login/users.json
+
+# Swift / SwiftPM 构建产物（native 实验区）
+native/.build/
+native/.swiftpm/
+native/.swiftpm-cache/
