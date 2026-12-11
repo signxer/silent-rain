@@ -194,11 +194,17 @@ class EnginePackagingTests(unittest.TestCase):
                       "引擎必须被打进 .app")
 
     def test_swift_resolves_bundled_engine(self):
+        """引擎定位逻辑必须能找到 .app 内嵌的 MoistenEngine。
+
+        注：重构后定位逻辑由 EngineLocator.resolve() 实现
+        （原 resolveEngine 已合并进去）。
+        """
         path = os.path.join(_ROOT, "native", "App", "MoistenNativeApp.swift")
         with open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("Contents/Resources/engine/MoistenEngine", text)
-        self.assertIn("resolveEngine", text)
+        self.assertIn("EngineLocator", text)
+        self.assertIn("static func resolve()", text)
 
 
 class EngineBusinessMethodTests(unittest.TestCase):
@@ -401,8 +407,17 @@ class NativeSelfUpdateTests(unittest.TestCase):
                       "优先用 zip（免密），而不是需要 root 的 pkg")
 
     def test_settings_ui_offers_install(self):
-        path = os.path.join(_ROOT, "native", "App", "MoistenNativeApp.swift")
-        with open(path, encoding="utf-8") as f:
+        """设置页必须暴露更新入口。
+
+        注：重构后 UpdateInstaller 定义在 EngineClient.swift，
+        界面在 Screens.swift，两处都有引用。
+        """
+        client = os.path.join(_ROOT, "native", "App", "EngineClient.swift")
+        with open(client, encoding="utf-8") as f:
+            self.assertIn("UpdateInstaller", f.read())
+
+        screens = os.path.join(_ROOT, "native", "App", "Screens.swift")
+        with open(screens, encoding="utf-8") as f:
             src = f.read()
-        self.assertIn("UpdateInstaller", src)
-        self.assertIn("立即更新", src)
+        self.assertIn("updater.install", src)
+        self.assertIn("更新到", src)
