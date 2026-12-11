@@ -1,0 +1,177 @@
+name: Build Native
+
+# 原生版（SwiftUI 外壳 + Python 引擎）的构建与发布。
+#
+# 与主线的 build.yml 相互独立：主线产出 Python/Qt 版，本工作流产出自包含的
+# 原生 .app（Swift 二进制 + 内嵌引擎 + 可选 Chromium）。
+#
+# 触发：
+#   * 推送 native-v* 标签 → 构建并发布 GitHub Release
+#   * 手动触发 → 只构建，不发布（便于验证）
+on:
+  push:
+    tags:
+      - 'native-v*'
+  workflow_dispatch:
+    inputs:
+      upload_release:
+        description: '是否发布 Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-native:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION="${{ github.ref_name }}"
+          VERSION="${VERSION#native-v}"
+          VERSION="${VERSION#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION="$(cat VERSION)"
+          fi
+          echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
+          echo "构建版本: ${VERSION}"
+
+      - name: Set up Python 3.9
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+
+      - name: Install engine dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pyinstaller
+          python3 -m pip install -r requirements.txt
+
+      - name: Build engine (standalone executable)
+        # 引擎被打成单文件可执行，内含 Python 运行时与 playwright/rich 等依赖，
+        # 用户机器无需安装 Python。
+        run: |
+          python3 -m PyInstaller \
+            --onefile \
+            --name MoistenEngine \
+            --distpath native/Engine/dist \
+            --workpath native/Engine/build \
+            --specpath native/Engine/build \
+            --paths "$PWD" \
+            --paths "$PWD/native/Bridge" \
+            --add-data "$PWD/native/Bridge/engine_bridge.py:." \
+            --add-data "$PWD/VERSION:." \
+            --collect-all playwright \
+            --hidden-import engine_bridge \
+            --noconfirm \
+            native/Engine/engine_main.py
+          ls -lh native/Engine/dist/MoistenEngine
+          file native/Engine/dist/MoistenEngine
+
+      - name: Smoke test engine
+        # 关键回归：引擎必须能独立跑起来、版本号正确、浏览器可启动。
+        run: |
+          set -euo pipefail
+          ENG="$(pwd)/native/Engine/dist/MoistenEngine"
+          OUT=$(printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"engine.version"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | "$ENG" 2>/dev/null)
+          echo "$OUT"
+          echo "$OUT" | grep -q '"version"' || { echo "::error::engine.version 未返回"; exit 1; }
+          # 版本必须是真实版本号，不能是 dev
+          echo "$OUT" | grep -q '"version": *"dev"' && { echo "::error::引擎版本回退为 dev"; exit 1; } || true
+
+      - name: Install Chromium for smoke test
+        # 仅在 CI 中验证浏览器能力；发布产物不含浏览器（首次运行按需下载）
+        run: python3 -m playwright install chromium
+
+      - name: Smoke test browser automation
+        run: |
+          set -euo pipefail
+          ENG="$(pwd)/native/Engine/dist/MoistenEngine"
+          OUT=$(printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"engine.smoke_test","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | timeout 180 "$ENG" 2>/dev/null)
+          echo "$OUT"
+          echo "$OUT" | grep -q '"ok": *true' || { echo "::error::浏览器自检失败"; exit 1; }
+
+      - name: Build native app
+        run: |
+          cd native
+          swift build -c release
+          ls -lh .build/out/Products/Release/MoistenNative 2>/dev/null || \
+            find .build -name MoistenNative -type f -perm +111 | head -5
+
+      - name: Assemble .app bundle
+        run: |
+          set -euo pipefail
+          APP="dist/Moisten.app"
+          rm -rf dist && mkdir -p "$APP/Contents/MacOS" \
+            "$APP/Contents/Resources/engine" \
+            "$APP/Contents/Frameworks"
+
+          # Swift 可执行
+          BIN=$(find native/.build -name MoistenNative -type f -perm +111 | head -1)
+          echo "Swift 二进制: $BIN"
+          test -n "$BIN" || { echo "::error::未找到 Swift 产物"; exit 1; }
+          cp "$BIN" "$APP/Contents/MacOS/MoistenNative"
+
+          # 引擎可执行
+          cp native/Engine/dist/MoistenEngine "$APP/Contents/Resources/engine/MoistenEngine"
+          chmod +x "$APP/Contents/Resources/engine/MoistenEngine"
+
+          # 图标
+          cp icon.icns "$APP/Contents/Resources/icon.icns" 2>/dev/null || true
+          cp icon.png  "$APP/Contents/Resources/icon.png"  2>/dev/null || true
+
+          # Info.plist
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>MoistenNative</string>
+          <key>CFBundleIconFile</key><string>icon</string>
+          <key>CFBundleName</key><string>Moisten</string>
+          <key>CFBundleDisplayName</key><string>Moisten</string>
+          <key>CFBundleIdentifier</key><string>com.moisten.native</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+          <key>CFBundleVersion</key><string>__VERSION__</string>
+          <key>LSMinimumSystemVersion</key><string>26.0</string>
+          <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+          <key>NSHighResolutionCapable</key><true/>
+          <key>NSPrincipalClass</key><string>NSApplication</string>
+          </dict></plist>
+          PLIST
+          /usr/bin/sed -i '' "s/__VERSION__/${{ steps.version.outputs.VERSION }}/g" "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+
+          codesign --force --deep --sign - "$APP" || true
+          du -sh "$APP"
+
+      - name: Package .zip
+        run: |
+          cd dist
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Moisten.app \
+            "Moisten-${{ steps.version.outputs.VERSION }}-native-macOS.zip"
+          ls -lh *.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos
+          path: dist/*.zip
+          retention-days: 7
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/native-v') || inputs.upload_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Moisten Native ${{ steps.version.outputs.VERSION }}
+          generate_release_notes: true
+          files: dist/*.zip

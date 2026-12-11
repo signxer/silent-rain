@@ -40,3 +40,6 @@ mini_login/users.json
 native/.build/
 native/.swiftpm/
 native/.swiftpm-cache/
+native/.pyinstaller-cache/
+native/Engine/dist/
+native/Engine/build/

@@ -92,6 +92,14 @@ final class EngineClient: ObservableObject {
         stderrPipe = errPipe
     }
 
+    /// 找不到引擎时调用：给出明确提示，避免界面停在"未启动"却无说明。
+    func reportMissingEngine() {
+        state = .failed
+        appendLog("未找到引擎可执行文件。请确认 .app 内含 "
+                  + "Contents/Resources/engine/MoistenEngine，"
+                  + "或在 native/ 下执行 swift build 与引擎构建脚本。")
+    }
+
     func stop() {
         call("engine.shutdown", params: [:]) { _ in }
         process?.terminate()

@@ -47,6 +47,21 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 
+def default_browsers_path() -> str:
+    """Playwright 浏览器缓存目录（与 node 端默认值一致）。
+
+    打包后必须显式指到**持久目录**，否则默认会落到 sys._MEIPASS 临时解压
+    目录，进程退出即被清理，导致每次启动都要重新下载 Chromium。
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(base, "ms-playwright")
+    if sys.platform == "darwin":
+        return os.path.join(os.path.expanduser("~/Library/Caches"), "ms-playwright")
+    return os.path.join(os.path.expanduser("~/.cache"), "ms-playwright")
+
+
 class EngineBridge:
     """JSON-RPC 服务端：从 stdin 读请求，往 stdout 写响应/事件。"""
 
@@ -64,6 +79,8 @@ class EngineBridge:
             "learner.study_hours": self._m_study_hours,
             "learner.close": self._m_learner_close,
             "study_hours.parse_text": self._m_study_hours_from_text,
+            "engine.check_playwright": self._m_check_playwright,
+            "engine.smoke_test": self._m_smoke_test,
         }
 
     # ── 输出 ────────────────────────────────────────────────
@@ -127,11 +144,24 @@ class EngineBridge:
 
     # ── 方法实现 ────────────────────────────────────────────
     def _m_version(self, _params):
-        try:
-            with open(os.path.join(_ROOT, "VERSION"), encoding="utf-8") as f:
-                return {"version": f.read().strip()}
-        except Exception:
-            return {"version": "dev"}
+        """读取版本号。
+
+        打包后仓库结构不存在，VERSION 由 PyInstaller 解到 sys._MEIPASS，
+        所以两条路径都要试。
+        """
+        candidates = [os.path.join(_ROOT, "VERSION")]
+        base = getattr(sys, "_MEIPASS", None)
+        if base:
+            candidates.insert(0, os.path.join(base, "VERSION"))
+        for path in candidates:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    val = f.read().strip()
+                if val:
+                    return {"version": val}
+            except Exception:
+                continue
+        return {"version": "dev"}
 
     def _m_capabilities(self, _params):
         return {
@@ -149,6 +179,55 @@ class EngineBridge:
         text = params.get("text") or ""
         dom = params.get("dom")           # 可选：DOM 结构化结果
         return resolve_study_hours(dom, text)
+
+    def _m_check_playwright(self, _params):
+        """自检：确认 playwright 及其浏览器在打包环境中可用。"""
+        info = {"importable": False, "driver": None, "browsers_path": None,
+                "chromium_ready": False, "error": None}
+        # 关键：先把浏览器目录指到持久位置，再探测
+        browsers_path = default_browsers_path()
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browsers_path
+        info["browsers_path"] = browsers_path
+        try:
+            import playwright
+            info["importable"] = True
+            from playwright._impl._driver import compute_driver_executable
+            node, cli = compute_driver_executable()
+            info["driver"] = os.path.basename(str(node))
+            # chromium 是否存在（不实际启动浏览器）
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                exe = pw.chromium.executable_path
+                info["chromium_ready"] = bool(exe and os.path.exists(exe))
+                info["chromium_path"] = exe
+        except Exception as exc:
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+
+    def _m_smoke_test(self, params):
+        """端到端自检：真正启动 Chromium 打开页面并取标题。
+
+        这是判断"引擎能否干活"的决定性验证 —— 仅能 import playwright
+        不代表浏览器可启动。
+        """
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = default_browsers_path()
+        url = params.get("url") or "data:text/html,<title>Moisten Engine OK</title><h1>hi</h1>"
+        headless = bool(params.get("headless", True))
+        out = {"ok": False, "title": None, "error": None}
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=headless)
+                try:
+                    page = browser.new_page()
+                    page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                    out["title"] = page.title()
+                    out["ok"] = True
+                finally:
+                    browser.close()
+        except Exception as exc:
+            out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
 
     def _m_learner_init(self, params):
         from main import AutoLearner

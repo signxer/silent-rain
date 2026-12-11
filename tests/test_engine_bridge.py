@@ -140,3 +140,61 @@ class NativeScaffoldTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class EnginePackagingTests(unittest.TestCase):
+    """打包相关的契约测试。
+
+    原生版要能替代主线，引擎必须能独立打包分发（用户机器不装 Python），
+    且浏览器缓存目录必须指到持久位置（否则每次启动重下 Chromium）。
+    """
+
+    def test_default_browsers_path_is_persistent(self):
+        """浏览器目录不能落在临时解压目录（_MEIPASS 会随进程退出被清理）。"""
+        path = engine_bridge.default_browsers_path()
+        self.assertNotIn("_MEI", path)
+        self.assertNotIn("Temporary", path)
+        self.assertTrue(path.endswith("ms-playwright"))
+
+    def test_browsers_path_matches_mainline_convention(self):
+        """与主线 main.py 的目录约定保持一致，才能复用已下载的浏览器。"""
+        sys.path.insert(0, _ROOT)
+        from main import _default_browsers_path
+        self.assertEqual(engine_bridge.default_browsers_path(),
+                         _default_browsers_path())
+
+    def test_check_playwright_sets_env(self):
+        old = os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+        try:
+            bridge, out = io.StringIO(), io.StringIO()
+            b = engine_bridge.EngineBridge(stdin=bridge, stdout=out)
+            b.handle_line('{"jsonrpc":"2.0","id":1,"method":"engine.check_playwright"}')
+            self.assertEqual(os.environ.get("PLAYWRIGHT_BROWSERS_PATH"),
+                             engine_bridge.default_browsers_path())
+        finally:
+            if old is not None:
+                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = old
+            else:
+                os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+
+    def test_engine_entry_exists(self):
+        base = os.path.join(_ROOT, "native", "Engine")
+        self.assertTrue(os.path.exists(os.path.join(base, "engine_main.py")))
+        self.assertTrue(os.path.exists(os.path.join(base, "build_engine.sh")))
+
+    def test_native_workflow_exists_and_builds_engine(self):
+        path = os.path.join(_ROOT, ".github", "workflows", "build-native.yml")
+        self.assertTrue(os.path.exists(path), "原生版必须有 CI")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("MoistenEngine", text)
+        self.assertIn("swift build", text)
+        self.assertIn("engine.smoke_test", text, "CI 必须验证浏览器可启动")
+        self.assertIn("Contents/Resources/engine", text,
+                      "引擎必须被打进 .app")
+
+    def test_swift_resolves_bundled_engine(self):
+        path = os.path.join(_ROOT, "native", "App", "MoistenNativeApp.swift")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("Contents/Resources/engine/MoistenEngine", text)
+        self.assertIn("resolveEngine", text)

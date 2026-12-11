@@ -123,35 +123,45 @@ struct DashboardView: View {
         .background(.background)
         .task {
             // 首次进入时启动引擎并握手
-            if engine.state == .stopped {
-                let script = Self.engineScriptURL()
-                engine.start(executable: script, arguments: [])
-                try? await Task.sleep(for: .milliseconds(400))
-                engine.handshake()
+            guard engine.state == .stopped else { return }
+            guard let target = Self.resolveEngine() else {
+                engine.reportMissingEngine()
+                return
             }
+            engine.start(executable: target.executable,
+                         launcher: target.launcher,
+                         arguments: target.args)
+            try? await Task.sleep(for: .milliseconds(400))
+            engine.handshake()
         }
     }
 
-    /// 引擎脚本位置：
-    /// - 打包后：.app/Contents/Resources/engine/engine_bridge.py
-    /// - 开发时：仓库 native/Bridge/engine_bridge.py
-    static func engineScriptURL() -> URL {
-        if let res = Bundle.main.url(forResource: "engine_bridge", withExtension: "py") {
-            return res
+    /// 引擎可执行位置（按优先级）：
+    /// 1. 打包后：.app/Contents/Resources/engine/MoistenEngine（自包含，无需 Python）
+    /// 2. 开发时：native/Engine/dist/MoistenEngine（本地构建产物）
+    /// 3. 回退：用系统 python3 跑 native/Bridge/engine_bridge.py（需已装依赖）
+    static func resolveEngine() -> (launcher: String, executable: URL, args: [String])? {
+        let fm = FileManager.default
+        let bundled = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Resources/engine/MoistenEngine")
+        if fm.isExecutableFile(atPath: bundled.path) {
+            return ("/usr/bin/env", bundled, [])
         }
-        if let res = Bundle.main.resourceURL?
-            .appendingPathComponent("engine/engine_bridge.py"),
-           FileManager.default.fileExists(atPath: res.path) {
-            return res
-        }
-        // 开发态：从可执行所在目录向上找 native/Bridge
+        // 开发态：从 bundle 位置向上找仓库根
         var dir = Bundle.main.bundleURL
-        for _ in 0..<6 {
-            let candidate = dir.appendingPathComponent("native/Bridge/engine_bridge.py")
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        for _ in 0..<8 {
+            let built = dir.appendingPathComponent("native/Engine/dist/MoistenEngine")
+            if fm.isExecutableFile(atPath: built.path) {
+                return ("/usr/bin/env", built, [])
+            }
+            let script = dir.appendingPathComponent("native/Bridge/engine_bridge.py")
+            if fm.fileExists(atPath: script.path) {
+                return ("/usr/bin/env", URL(fileURLWithPath: "/usr/bin/python3"),
+                        [script.path])
+            }
             dir = dir.deletingLastPathComponent()
         }
-        return URL(fileURLWithPath: "/dev/null")
+        return nil
     }
 }
 
