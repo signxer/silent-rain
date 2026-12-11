@@ -297,28 +297,130 @@ struct CapabilityCard: View {
 // MARK: - 设置 / 日志
 
 struct SettingsView: View {
+    @EnvironmentObject private var engine: EngineClient
+
     @State private var workers: Double = 5
     @State private var headless = true
     @State private var useSystemChrome = true
+
+    // 考试
+    @State private var examEnabled = false
+    @State private var deepseekKey = ""
+    @State private var deepseekModel = "deepseek-chat"
+
+    @State private var loading = false
+    @State private var status: String?
+    @State private var isError = false
+
+    // 更新
+    @State private var updateInfo: UpdateInfo?
+    @State private var checking = false
 
     var body: some View {
         Form {
             Section("学习") {
                 Stepper(value: Binding(get: { Int(workers) },
-                                       set: { workers = Double($0) }),
-                        in: 1...20) {
+                                       set: { workers = Double($0) }), in: 1...20) {
                     Text("并发线程：\(Int(workers))")
                 }
-                Toggle("无头模式", isOn: $headless)
+                Toggle("无头模式（后台运行浏览器）", isOn: $headless)
                 Toggle("使用系统 Chrome", isOn: $useSystemChrome)
             }
-            Section("说明") {
-                Text("本页为实验性原生界面原型，配置项尚未接入引擎。")
+
+            Section("考试答题") {
+                Toggle("启用自动答题", isOn: $examEnabled)
+                SecureField("DeepSeek API Key", text: $deepseekKey)
+                    .disabled(examEnabled == false)
+                TextField("模型", text: $deepseekModel)
+                    .disabled(examEnabled == false)
+                Text("启用后，学习过程中遇到的考试会自动作答；"
+                     + "是否重考、空题是否提交由程序按规则询问。")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("版本与更新") {
+                LabeledContent("当前版本", value: engine.version)
+                HStack(spacing: 12) {
+                    Button("检查更新") { checkUpdate() }
+                        .disabled(checking || engine.state != .ready)
+                    if checking { ProgressView().controlSize(.small) }
+                }
+                if let info = updateInfo {
+                    if info.needsUpdate {
+                        Text("发现新版本 \(info.latest)")
+                            .foregroundStyle(.blue)
+                        if let url = info.preferredDownloadURL {
+                            Link("前往下载", destination: URL(string: url)!)
+                        }
+                    } else {
+                        Text("已是最新版本").foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section {
+                HStack(spacing: 12) {
+                    Button("保存设置") { save() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(loading || engine.state != .ready)
+                    if let status {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(isError ? .red : .secondary)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
         .padding()
+        .task { load() }
+    }
+
+    private func load() {
+        guard engine.state == .ready else { return }
+        engine.loadConfig { result in
+            guard case .success(let cfg) = result else { return }
+            if let w = cfg["workers"] as? Int { workers = Double(w) }
+            if let h = cfg["headless"] as? Bool { headless = h }
+            if let c = cfg["use_system_chrome"] as? Bool { useSystemChrome = c }
+            if let e = cfg["exam_enabled"] as? Bool { examEnabled = e }
+            if let k = cfg["deepseek_api_key"] as? String { deepseekKey = k }
+            if let m = cfg["deepseek_model"] as? String { deepseekModel = m }
+        }
+    }
+
+    private func save() {
+        loading = true
+        status = nil
+        isError = false
+        var cfg: [String: Any] = [
+            "workers": Int(workers),
+            "headless": headless,
+            "use_system_chrome": useSystemChrome,
+            "exam_enabled": examEnabled,
+            "deepseek_model": deepseekModel,
+        ]
+        if !deepseekKey.isEmpty { cfg["deepseek_api_key"] = deepseekKey }
+
+        engine.saveConfig(cfg) { result in
+            loading = false
+            switch result {
+            case .success: status = "已保存"
+            case .failure(let e): isError = true; status = "保存失败：\(e.localizedDescription)"
+            }
+        }
+    }
+
+    private func checkUpdate() {
+        checking = true
+        updateInfo = nil
+        engine.checkUpdate { result in
+            checking = false
+            switch result {
+            case .success(let info): updateInfo = info
+            case .failure: updateInfo = UpdateInfo(from: [:])
+            }
+        }
     }
 }
 
@@ -351,7 +453,17 @@ struct LogsView: View {
 
 struct LearnView: View {
     @EnvironmentObject private var engine: EngineClient
+    @State private var mode: Mode = .manual
+    @State private var phase: String = "online"
+    @State private var tagText = ""
+    @State private var targetHours: Double = 0
     @State private var urlText = ""
+
+    enum Mode: String, CaseIterable, Identifiable {
+        case manual = "手动（URL）"
+        case auto = "自动（标签）"
+        var id: String { rawValue }
+    }
     @State private var username = ""
     @State private var password = ""
     @State private var workers = 3
@@ -368,13 +480,55 @@ struct LearnView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                modeCard
                 credentialsCard
-                urlCard
+                if mode == .manual { urlCard } else { autoCard }
                 actionCard
             }
             .padding(24)
         }
         .background(.background)
+    }
+
+    private var modeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("模式", selection: $mode) {
+                ForEach(Mode.allCases) { m in Text(m.rawValue).tag(m) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(running)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var autoCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("自动学习").font(.title3.weight(.semibold))
+            Picker("培训类型", selection: $phase) {
+                Text("网络自学").tag("online")
+                Text("集中培训（专题班）").tag("central")
+            }
+            .pickerStyle(.segmented)
+            .disabled(running)
+
+            TextField("标签（逗号分隔，留空表示学习全部）", text: $tagText)
+                .textFieldStyle(.roundedBorder)
+                .disabled(running)
+
+            HStack {
+                Text("目标学时")
+                TextField("0", value: $targetHours, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+                    .disabled(running)
+                Text("0 表示不限制").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var credentialsCard: some View {
@@ -425,7 +579,8 @@ struct LearnView: View {
                         .frame(minWidth: 96)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(running || engine.state != .ready || urls.isEmpty)
+                .disabled(running || engine.state != .ready
+                          || (mode == .manual && urls.isEmpty))
 
                 Button(action: { engine.cancelLearning() }) {
                     Label("停止", systemImage: "stop.fill")
@@ -471,7 +626,7 @@ struct LearnView: View {
             }
             // 2) 可选登录
             let beginLearning = {
-                engine.learnURLs(urls, workers: workers) { result in
+                let done: (Result<Void, Error>) -> Void = { result in
                     running = false
                     switch result {
                     case .success:
@@ -480,6 +635,16 @@ struct LearnView: View {
                         isError = true
                         status = "学习失败：\(e.localizedDescription)"
                     }
+                }
+                if mode == .manual {
+                    engine.learnURLs(urls, workers: workers, completion: done)
+                } else {
+                    let tags = tagText.split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                    engine.learnAuto(phase: phase, tags: tags,
+                                     workers: workers, target: targetHours,
+                                     completion: done)
                 }
             }
             if username.isEmpty && password.isEmpty {

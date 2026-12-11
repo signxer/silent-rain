@@ -224,6 +224,70 @@ final class EngineClient: ObservableObject {
         call("learner.cancel", params: [:]) { _ in }
     }
 
+    /// 读配置
+    func loadConfig(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        call("config.get", params: [:]) { result in
+            switch result {
+            case .success(let v):
+                let cfg = (v as? [String: Any])?["config"] as? [String: Any] ?? [:]
+                DispatchQueue.main.async { completion(.success(cfg)) }
+            case .failure(let e):
+                DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
+    /// 写配置（引擎侧合并写入，不会清掉其它字段）
+    func saveConfig(_ config: [String: Any],
+                    completion: @escaping (Result<Void, Error>) -> Void) {
+        call("config.set", params: ["config": config]) { result in
+            switch result {
+            case .success: DispatchQueue.main.async { completion(.success(())) }
+            case .failure(let e): DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
+    /// 检查更新
+    func checkUpdate(completion: @escaping (Result<UpdateInfo, Error>) -> Void) {
+        call("update.check", params: [:]) { result in
+            switch result {
+            case .success(let v):
+                guard let d = v as? [String: Any] else {
+                    completion(.failure(RPCError(code: -5, message: "更新信息格式异常")))
+                    return
+                }
+                DispatchQueue.main.async { completion(.success(UpdateInfo(from: d))) }
+            case .failure(let e):
+                DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
+    /// 自动模式：按标签学习
+    func learnAuto(phase: String, tags: [String], workers: Int, target: Double,
+                   completion: @escaping (Result<Void, Error>) -> Void) {
+        call("learner.learn_auto",
+             params: ["phase": phase, "tags": tags,
+                      "workers": workers, "target": target]) { result in
+            switch result {
+            case .success: DispatchQueue.main.async { completion(.success(())) }
+            case .failure(let e): DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
+    /// 下发考试设置
+    func applyExamSettings(_ settings: [String: Any],
+                           completion: @escaping (Result<Void, Error>) -> Void) {
+        call("learner.apply_exam_settings", params: ["settings": settings]) { result in
+            switch result {
+            case .success: DispatchQueue.main.async { completion(.success(())) }
+            case .failure(let e): DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
     /// 登录
     func login(username: String, password: String, autoLogin: Bool,
                completion: @escaping (Result<String, Error>) -> Void) {
@@ -346,5 +410,35 @@ struct StudyHours: Equatable {
     var requiredTotal: Double { requiredCentral + requiredOnline }
     var progress: Double {
         requiredTotal > 0 ? min(1.0, total / requiredTotal) : 0
+    }
+}
+
+
+/// 更新信息（对应引擎 update.check 的返回）
+struct UpdateInfo {
+    var current: String = ""
+    var latest: String = ""
+    var needsUpdate: Bool = false
+    var notes: String = ""
+    var assets: [(name: String, url: String)] = []
+
+    init(from dict: [String: Any]) {
+        current = dict["current"] as? String ?? ""
+        latest = dict["latest"] as? String ?? ""
+        needsUpdate = dict["needs_update"] as? Bool ?? false
+        notes = dict["notes"] as? String ?? ""
+        if let list = dict["assets"] as? [[String: Any]] {
+            assets = list.compactMap { a in
+                guard let n = a["name"] as? String, let u = a["url"] as? String
+                else { return nil }
+                return (n, u)
+            }
+        }
+    }
+
+    /// 优先取 macOS-zip（免密更新），否则回落 pkg
+    var preferredDownloadURL: String? {
+        if let zip = assets.first(where: { $0.name == "macOS-zip" }) { return zip.url }
+        return assets.first(where: { $0.name == "macOS" })?.url
     }
 }
