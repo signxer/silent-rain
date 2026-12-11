@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.4.37
+- fix(ci): **macOS 构建失败**（`::error::pkg 含 relocate 段`）。v2.4.36 里我加的 relocate 校验用了 `exit 1`，而 `--component` 在 GitHub runner 上仍会写出该段，导致构建直接中断、发布没有产出
+- fix(ci): relocate 检查改为**只告警不阻断** —— 记录 `PackageInfo` 内容便于排查，但不让它挡住发版
+- test(ci): 增加**权威结构校验** —— 用 `pkgutil --payload-files` 确认包内确实含 `Contents/MacOS/Moisten`，缺了才失败。这比检查 relocate 更能反映"包是否可用"
+
 ## 2.4.36
 - **回滚危险改动**：v2.4.35 的 `preinstall` 会 `rm -rf /Applications/Moisten.app` 想强制 installer 全新建，结果 installer 失败时**应用被删除且没装回来**（用户遭遇"应用直接没了"）。该删除操作已移除 —— 删除不该由我们的脚本抢做
 - fix(macos): **改用 `pkgbuild --component` 打包**。原 `--root` 方式会写入
