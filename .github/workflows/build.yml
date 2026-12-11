@@ -166,6 +166,13 @@ jobs:
             --scripts packaging/macos \
             "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
           ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
+          # 额外产出 .zip：自动更新用。
+          # pkg 需要 root 授权（系统 installer），而 zip 解压后可直接替换 .app
+          # —— 只要 .app 属主是当前用户（由 postinstall 保证），就能免密更新。
+          # 用 ditto 打包以保留符号链接、权限与扩展属性（codesign 依赖）。
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Moisten.app \
+            "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.zip"
+          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -250,6 +257,7 @@ jobs:
           # 更新releases.json（含更新日志）
           WIN_SIZE=$(stat -c%s artifacts/**/*Windows*.exe 2>/dev/null || echo "0")
           MAC_SIZE=$(stat -c%s artifacts/**/*macOS*.pkg 2>/dev/null || echo "0")
+          MAC_ZIP_SIZE=$(stat -c%s artifacts/**/*macOS*.zip 2>/dev/null || echo "0")
           NOTES_JSON=$(echo "$NOTES" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read().strip()))")
           # 更新下载页，在 macOS 产物为 PKG 时展示安装器说明。
           INDEX_SHA=$(gh api repos/$RELEASE_REPO/contents/index.html --jq '.sha')
@@ -273,7 +281,7 @@ jobs:
             --field content="$INDEX_CONTENT" \
             --field sha="$INDEX_SHA"
           cat > /tmp/releases.json << EOF
-          {"tag":"${TAG}","assets":[{"name":"Windows","file":"Moisten-${VER}-Windows.exe","size":${WIN_SIZE}},{"name":"macOS","file":"Moisten-${VER}-macOS.pkg","size":${MAC_SIZE}}],"notes":${NOTES_JSON}}
+          {"tag":"${TAG}","assets":[{"name":"Windows","file":"Moisten-${VER}-Windows.exe","size":${WIN_SIZE}},{"name":"macOS","file":"Moisten-${VER}-macOS.pkg","size":${MAC_SIZE}},{"name":"macOS-zip","file":"Moisten-${VER}-macOS.zip","size":${MAC_ZIP_SIZE}}],"notes":${NOTES_JSON}}
           EOF
           gh api repos/$RELEASE_REPO/contents/releases.json \
             --method PUT \

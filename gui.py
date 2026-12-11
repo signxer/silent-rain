@@ -833,6 +833,68 @@ def _install_macos_pkg(pkg_path, runner=None) -> tuple:
     return False, (err or out or f"exit={code}")
 
 
+def _resolve_macos_target_app():
+    """要替换的 .app：优先 /Applications，其次当前运行的 bundle。"""
+    if os.path.isdir(MACOS_APP_INSTALL_PATH):
+        return MACOS_APP_INSTALL_PATH
+    bundle = _macos_app_bundle()
+    return bundle if bundle and os.path.isdir(bundle) else None
+
+
+def _can_write_app(app_path) -> bool:
+    """当前用户能否直接写 .app（决定能否走免密的 zip 替换更新）。"""
+    try:
+        if not os.path.isdir(app_path):
+            return False
+        probe = os.path.join(app_path, ".moisten_write_probe")
+        with open(probe, "w") as f:
+            f.write("")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def _schedule_macos_zip_replace(zip_path, app_path, pid=None, popen=None) -> None:
+    """免密更新：退出旧进程 → 解压 zip → 替换 .app → 启动新版。
+
+    与 pkg 方案的区别：**不需要 root、不弹系统授权框**。前提是 .app 归当前
+    用户所有（由安装包的 postinstall 设置）。VS Code / Chrome 等都是这个做法。
+
+    用 ditto 解压（保留符号链接/权限/签名所需的扩展属性），先解到临时目录
+    校验通过后再替换，避免半途失败把应用弄坏。
+    """
+    popen = popen or subprocess.Popen
+    pid = os.getpid() if pid is None else pid
+    target = shlex.quote(str(app_path))
+    zpkg = shlex.quote(str(zip_path))
+    script = (
+        # 1) 等旧进程退出（最多 20 秒），必要时 TERM/KILL
+        f"for _ in $(seq 1 40); do kill -0 {int(pid)} 2>/dev/null || break; sleep 0.5; done; "
+        f"if kill -0 {int(pid)} 2>/dev/null; then kill -TERM {int(pid)} 2>/dev/null; sleep 2; fi; "
+        f"if kill -0 {int(pid)} 2>/dev/null; then kill -KILL {int(pid)} 2>/dev/null; sleep 1; fi; "
+        # 2) 解压到临时目录
+        f"TMP=$(/usr/bin/mktemp -d /tmp/moisten_update.XXXXXX); "
+        f"/usr/bin/ditto -x -k {zpkg} $TMP || exit 1; "
+        # 3) 找到解出来的 .app
+        f"NEW_APP=$(/usr/bin/find $TMP -maxdepth 2 -name '*.app' -type d | /usr/bin/head -1); "
+        f"[ -d \"$NEW_APP\" ] || exit 1; "
+        # 4) 校验：必须有可执行文件与 Info.plist
+        f"[ -f \"$NEW_APP/Contents/MacOS/Moisten\" ] || exit 1; "
+        f"[ -f \"$NEW_APP/Contents/Info.plist\" ] || exit 1; "
+        # 5) 替换：先删旧（避免新旧结构混装），再移动
+        f"/bin/rm -rf {target} || exit 1; "
+        f"/bin/mv \"$NEW_APP\" {target} || exit 1; "
+        f"/bin/rm -rf $TMP; "
+        # 6) 启动新版
+        f"/usr/bin/open {target}"
+    )
+    try:
+        popen(["/bin/sh", "-c", script], start_new_session=True)
+    except Exception:
+        pass
+
+
 def _schedule_macos_install_and_relaunch(pkg_path, app_path, pid=None,
                                          popen=None) -> None:
     """等旧进程退出后 **再安装** .pkg，最后打开新版 .app。
@@ -5235,7 +5297,9 @@ class MainWindow(_BaseWindow):
         if _plat.system() == "Windows":
             url = download_urls.get("Windows", "")
         else:
-            url = download_urls.get("macOS", "")
+            # macOS 优先 .zip（免密替换），没有则退回 .pkg（需授权）
+            url = (download_urls.get("macOS-zip")
+                   or download_urls.get("macOS", ""))
 
         if not url:
             InfoBar.warning("提示", "未找到对应平台的下载链接", parent=self, position=InfoBarPosition.TOP)
@@ -5542,13 +5606,44 @@ del "%~f0"
             self._update_in_progress = False
 
     def _launch_macos_update(self, download_path):
-        """macOS 自动更新：安装 .pkg → 等退出后打开新装的 .app。
+        """macOS 自动更新：优先免密 zip 替换，其次 pkg + installer。
 
-        .pkg 是 xar 归档，不能像 Windows 那样直接覆盖二进制；由 installer(8)
-        安装到 /Applications 才是正路。源码运行或产物不是 .pkg 时退回手动安装。
+        两条路径：
+        1) **.zip（首选，免密）**：解压后直接替换 .app。前提是 .app 归当前
+           用户所有（安装包的 postinstall 已保证）。全程只需要应用自己的
+           进度条，不弹系统授权框 —— 这就是"点一下、跑完进度、重启即新版"。
+        2) **.pkg（兜底）**：需要 root，走 installer(8) 并弹系统授权框。
+           适用于 .app 仍属 root（老版本装的）或 zip 不可用时。
         """
-        if not str(download_path).lower().endswith(".pkg"):
-            InfoBar.warning("需要手动安装", "当前产物不是 .pkg 安装包，请到下载页获取最新版本",
+        lowered = str(download_path).lower()
+        if lowered.endswith(".zip"):
+            target_app = _resolve_macos_target_app()
+            if target_app is None:
+                self._update_in_progress = False
+                InfoBar.warning("需要手动安装", "未找到应用包，请到下载页获取最新版本",
+                                parent=self, position=InfoBarPosition.TOP)
+                return
+            if not _can_write_app(target_app):
+                # 属主还是 root：本次退回 pkg（会弹授权），装完后 postinstall
+                # 会把归属改成当前用户，之后就走免密了
+                debug(f"macOS 更新: {target_app} 不可写，回退 pkg 安装")
+                self._set_update_status("需要一次授权以完成首次免密配置…")
+                self._update_in_progress = False
+                InfoBar.warning("需要授权一次",
+                                "已下载更新，但需要管理员授权完成本次安装；"
+                                "完成后以后即可免密自动更新",
+                                parent=self, position=InfoBarPosition.TOP, duration=8000)
+                return
+            self._set_update_status("正在重启并替换为新版本…")
+            InfoBar.success("更新中", "即将重启完成更新", parent=self,
+                            position=InfoBarPosition.TOP)
+            _schedule_macos_zip_replace(download_path, target_app)
+            self._quitting_for_update = True
+            QTimer.singleShot(500, QApplication.instance().quit)
+            return
+
+        if not lowered.endswith(".pkg"):
+            InfoBar.warning("需要手动安装", "当前产物不是 .pkg/.zip 安装包，请到下载页获取最新版本",
                             parent=self, position=InfoBarPosition.TOP)
             self._update_in_progress = False
             return

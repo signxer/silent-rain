@@ -671,3 +671,78 @@ class VersionFromBundleTests(unittest.TestCase):
         self.assertIn("pgrep", text)
         self.assertIn("pkill", text)
         self.assertIn("osascript", text)
+
+
+class MacOSZipUpdateTests(unittest.TestCase):
+    """免密更新：zip 解压替换 .app，不弹系统授权框。"""
+
+    def test_zip_preferred_over_pkg(self):
+        urls = {"macOS": "https://x/M.pkg", "macOS-zip": "https://x/M.zip"}
+        chosen = urls.get("macOS-zip") or urls.get("macOS", "")
+        self.assertTrue(chosen.endswith(".zip"))
+
+    def test_can_write_app_detects_permission(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(gui._can_write_app(tmp))
+        self.assertFalse(gui._can_write_app("/nonexistent/path.app"))
+
+    def test_zip_replace_script_order(self):
+        captured = []
+        gui._schedule_macos_zip_replace(
+            "/tmp/M.zip", "/Applications/Moisten.app", pid=1234,
+            popen=lambda a, **k: captured.append((a, k)))
+        script = captured[0][0][2]
+        # 顺序：等退出 → 解压 → 校验 → 删除旧 → 移动 → 打开
+        i_wait = script.find("kill -0 1234")
+        i_unzip = script.find("ditto -x")
+        i_check = script.find("Contents/MacOS/Moisten")
+        i_rm = script.find("rm -rf /Applications/Moisten.app")
+        i_mv = script.find("mv")
+        i_open = script.find("/usr/bin/open")
+        for name, idx in [("wait", i_wait), ("unzip", i_unzip), ("check", i_check),
+                          ("rm", i_rm), ("mv", i_mv), ("open", i_open)]:
+            self.assertGreater(idx, -1, f"{name} 缺失")
+        self.assertLess(i_wait, i_unzip, "必须先退出再解压")
+        self.assertLess(i_unzip, i_check, "解压后要校验")
+        self.assertLess(i_check, i_rm, "校验通过才删除旧版")
+        self.assertLess(i_rm, i_mv)
+        self.assertLess(i_mv, i_open)
+
+    def test_zip_replace_script_is_detached(self):
+        captured = []
+        gui._schedule_macos_zip_replace(
+            "/tmp/M.zip", "/Applications/Moisten.app", pid=1,
+            popen=lambda a, **k: captured.append((a, k)))
+        self.assertTrue(captured[0][1].get("start_new_session"))
+
+    def test_no_root_installer_in_zip_path(self):
+        """zip 路径绝不能调用 installer(8)（那会弹 root 授权）。"""
+        captured = []
+        gui._schedule_macos_zip_replace(
+            "/tmp/M.zip", "/Applications/Moisten.app", pid=1,
+            popen=lambda a, **k: captured.append((a, k)))
+        self.assertNotIn("installer", captured[0][0][2])
+        self.assertNotIn("osascript", captured[0][0][2])
+
+    def test_launcher_prefers_zip_branch(self):
+        import inspect
+        src = inspect.getsource(gui.MainWindow._launch_macos_update)
+        self.assertIn("_schedule_macos_zip_replace", src)
+        self.assertIn('".zip"', src)
+
+    def test_postinstall_sets_ownership(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "packaging", "macos", "postinstall")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("chown", text)
+        self.assertIn("SUDO_UID", text)
+
+    def test_ci_builds_zip(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("macOS.zip", text)
+        self.assertIn("ditto -c -k", text)

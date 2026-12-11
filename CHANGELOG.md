@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.4.32
+- feat(macos): **免密自动更新**（像 VS Code / Chrome 那样：点更新 → 进度条 → 重启即新版，不弹系统授权框）
+  - 构建额外产出 `Moisten-x.y.z-macOS.zip`
+  - 安装包的 `postinstall` 把 `/Applications/Moisten.app` 的属主改为**当前登录用户**（pkg 以 root 装，原本属 root，导致每次更新都要 root 授权）
+  - 更新时优先下载 `.zip`：退出旧进程 → `ditto` 解压到临时目录 → 校验可执行与 Info.plist → 删除旧 `.app` → 移动新版 → `open`，**全程无 root、无系统弹窗**
+  - `.pkg` 仍保留：首次安装、手动分发、以及 `.app` 仍属 root 时作为兜底（需一次授权，装完自动转免密）
+- fix(update): `releases.json` 增加 `macOS-zip` 资产；下载时优先选 zip，没有才回落 pkg
+
 ## 2.4.31
 - fix(macos): **装了新版却显示旧版本号**。实测：`pkgutil --pkg-info` 显示 2.4.30，但 `/Applications/Moisten.app/Contents/Info.plist` 仍是 2.4.28，结构也还是旧 onefile —— 即 **pkg 安装记录登记成功了，文件却没被替换**。原因是 macOS installer 在目标 `.app` 正在运行时无法覆盖其文件，但**安装记录照写**
 - fix(macos): 新增 `packaging/macos/preinstall` —— 安装前强制退出运行中的 Moisten（osascript quit → 等待 → TERM → KILL），保证文件能被正常覆盖

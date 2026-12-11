@@ -5,11 +5,31 @@ APP_PATH="/Applications/Moisten.app"
 
 if [ -d "$APP_PATH" ]; then
   /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" || true
-  # 兜底：万一 preinstall 没能退出进程，这里再确认一次；
-  # 并清理旧 onefile 版本留下的结构，避免新旧混装导致启动异常。
+  # 兜底：确认没有残留进程占用
   /usr/bin/pkill -9 -x Moisten >/dev/null 2>&1 || true
-  # onefile 产物是单个 78MB 可执行文件；onedir 则是 ~11MB + 依赖平铺。
-  # 若检测到仍是巨型可执行且存在 Frameworks 残留，说明混装了，提示用户重装。
+
+  # 关键：把 .app 归属改为「当前登录用户」。
+  #
+  # pkg 以 root 安装，.app 默认属于 root:wheel，导致之后每次自动更新都必须
+  # 再次走 root 授权的 installer(8)。改成当前用户所有后，后续更新可以
+  # 直接解压 .zip 覆盖 .app —— 全程无系统授权弹窗，只需应用自己的进度条。
+  #
+  # 用 $SUDO_UID / console 用户判定：pkg 的 postinstall 以 root 运行，
+  # 需要找出"真正的登录用户"，而不是 root。
+  TARGET_USER=""
+  if [ -n "$SUDO_UID" ] && [ "$SUDO_UID" != "0" ]; then
+    TARGET_USER=$(/usr/bin/id -un "$SUDO_UID" 2>/dev/null || true)
+  fi
+  if [ -z "$TARGET_USER" ]; then
+    # 取控制台会话的属主（已登录的图形用户）
+    TARGET_USER=$(/usr/bin/stat -f%Su /dev/console 2>/dev/null || true)
+  fi
+  if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "root" ] && [ "$TARGET_USER" != "loginwindow" ]; then
+    /usr/sbin/chown -R "$TARGET_USER:staff" "$APP_PATH" 2>/dev/null || \
+      /usr/sbin/chown -R "$TARGET_USER" "$APP_PATH" 2>/dev/null || true
+    echo "已将 $APP_PATH 归属设置为 $TARGET_USER（后续可免密自动更新）"
+  fi
+
   if [ -f "$APP_PATH/Contents/MacOS/Moisten" ]; then
     SIZE=$(/usr/bin/stat -f%z "$APP_PATH/Contents/MacOS/Moisten" 2>/dev/null || echo 0)
     echo "Moisten 可执行大小: ${SIZE} 字节"
