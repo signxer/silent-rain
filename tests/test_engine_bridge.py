@@ -198,3 +198,110 @@ class EnginePackagingTests(unittest.TestCase):
             text = f.read()
         self.assertIn("Contents/Resources/engine/MoistenEngine", text)
         self.assertIn("resolveEngine", text)
+
+
+class EngineBusinessMethodTests(unittest.TestCase):
+    """业务方法契约（不真启浏览器，只验证注册与错误处理）。"""
+
+    def _bridge(self):
+        out = io.StringIO()
+        return engine_bridge.EngineBridge(stdin=io.StringIO(), stdout=out), out
+
+    def _call(self, bridge, out, method, params=None, req_id=1):
+        bridge.handle_line(json.dumps({
+            "jsonrpc": "2.0", "id": req_id, "method": method,
+            "params": params or {},
+        }))
+        msgs = [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+        return [m for m in msgs if m.get("id") == req_id][0]
+
+    def test_all_business_methods_registered(self):
+        bridge, _ = self._bridge()
+        for name in ("learner.init", "learner.login", "learner.current_user",
+                     "learner.study_hours", "learner.learn_urls",
+                     "learner.learn_auto", "learner.cancel", "learner.close",
+                     "engine.check_playwright", "engine.smoke_test"):
+            self.assertIn(name, bridge._methods, f"{name} 未注册")
+
+    def test_learn_auto_requires_init(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.learn_auto", {"phase": "online"})
+        self.assertIn("error", resp)
+        self.assertIn("learner.init", resp["error"]["message"])
+
+    def test_learn_auto_validates_phase_default(self):
+        """未指定 phase 时默认网络自学（不因缺参数直接崩）。"""
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.learn_auto", {})
+        # 未 init 应报错，但错误应是"请先调用 learner.init"而非 KeyError
+        self.assertIn("error", resp)
+        self.assertNotIn("KeyError", resp["error"]["message"])
+
+    def test_login_requires_init(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.login",
+                          {"username": "u", "password": "p"})
+        self.assertIn("error", resp)
+        self.assertIn("learner.init", resp["error"]["message"])
+
+    def test_study_hours_requires_init(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.study_hours")
+        self.assertIn("error", resp)
+
+    def test_learn_urls_requires_init(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.learn_urls",
+                          {"urls": ["https://example.com"]})
+        self.assertIn("error", resp)
+
+    def test_cancel_is_safe_without_task(self):
+        bridge, out = self._bridge()
+        resp = self._call(bridge, out, "learner.cancel")
+        self.assertTrue(resp["result"]["ok"])
+
+    def test_close_is_idempotent(self):
+        bridge, out = self._bridge()
+        self.assertTrue(self._call(bridge, out, "learner.close", req_id=1)["result"]["ok"])
+        self.assertTrue(self._call(bridge, out, "learner.close", req_id=2)["result"]["ok"])
+
+
+class AsyncRunnerTests(unittest.TestCase):
+    """_AsyncRunner 是引擎跑 async AutoLearner 的基础设施。"""
+
+    def test_runs_coroutine_and_returns_result(self):
+        runner = engine_bridge._AsyncRunner()
+
+        async def coro():
+            return 42
+
+        try:
+            self.assertEqual(runner.run(coro(), timeout=10), 42)
+        finally:
+            runner.stop()
+
+    def test_propagates_exception(self):
+        runner = engine_bridge._AsyncRunner()
+
+        async def coro():
+            raise ValueError("boom")
+
+        try:
+            with self.assertRaises(ValueError):
+                runner.run(coro(), timeout=10)
+        finally:
+            runner.stop()
+
+    def test_reuses_single_loop(self):
+        runner = engine_bridge._AsyncRunner()
+
+        async def get_id():
+            import asyncio
+            return id(asyncio.get_running_loop())
+
+        try:
+            a = runner.run(get_id(), timeout=10)
+            b = runner.run(get_id(), timeout=10)
+            self.assertEqual(a, b, "必须复用同一事件循环（否则浏览器状态会丢）")
+        finally:
+            runner.stop()

@@ -124,6 +124,7 @@ class EngineBridge:
             "learner.current_user": self._m_current_user,
             "learner.learn_urls": self._m_learn_urls,
             "learner.cancel": self._m_learner_cancel,
+            "learner.learn_auto": self._m_learn_auto,
             "study_hours.parse_text": self._m_study_hours_from_text,
             "engine.check_playwright": self._m_check_playwright,
             "engine.smoke_test": self._m_smoke_test,
@@ -404,6 +405,71 @@ class EngineBridge:
         finally:
             self._learning = False
         return {"ok": True, "count": len(urls)}
+
+    def _m_learn_auto(self, params):
+        """自动模式：按标签筛选后学习（网络自学 / 专题班）。
+
+        params:
+          phase   : "online"(网络自学) | "central"(专题班)，默认 online
+          tags    : 标签列表，空表示学习全部
+          workers : 并发数
+          target  : 目标学时（0 = 不限制）
+        """
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+        if self._learning:
+            raise RuntimeError("已有学习任务在运行")
+
+        phase = params.get("phase", "online")
+        tags = [t for t in (params.get("tags") or []) if isinstance(t, str) and t.strip()]
+        workers = int(params.get("workers", 1))
+        target = float(params.get("target", 0) or 0)
+
+        self._cancel.clear()
+        self._learning = True
+
+        def _on_progress(payload):
+            if isinstance(payload, dict):
+                self.emit("engine.progress", {
+                    "done": int(payload.get("done", 0) or 0),
+                    "total": int(payload.get("total", 0) or 0),
+                    "phase": payload.get("phase", phase),
+                })
+            else:
+                self.emit("engine.progress", {"done": int(payload or 0), "total": 0})
+
+        def _on_hours(value):
+            self.emit("engine.hours", {"value": value})
+
+        async def _do():
+            learner = self._learner
+            learner.study_goal = target
+            learner.goal_type = "online" if phase == "online" else "central"
+            if tags:
+                learner.tags_to_learn = tags
+            page = learner.pages[0]
+            try:
+                if tags:
+                    self.log(f"应用标签筛选: {', '.join(tags)}", "info")
+                    ok = await learner.filter_by_tags(page)
+                    if not ok:
+                        raise RuntimeError("标签筛选失败")
+                if phase == "online":
+                    await learner.learn_course_list(
+                        log_callback=self._log_callback(),
+                        progress_callback=_on_progress,
+                        hours_callback=_on_hours,
+                    )
+                else:
+                    await learner._course_mode(page)
+            finally:
+                self._learning = False
+
+        try:
+            self._runner.run(_do(), timeout=int(params.get("timeout", 86400)))
+        finally:
+            self._learning = False
+        return {"ok": True, "phase": phase, "tags": tags}
 
     def _m_learner_cancel(self, _params):
         """请求中止当前学习任务（协作式：置位 stop_event）。"""
