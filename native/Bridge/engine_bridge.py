@@ -62,6 +62,46 @@ def default_browsers_path() -> str:
     return os.path.join(os.path.expanduser("~/.cache"), "ms-playwright")
 
 
+class _AsyncRunner:
+    """在后台线程跑一个常驻 asyncio 事件循环。
+
+    AutoLearner 的方法全是 async，而 JSON-RPC 桥是同步逐行读 stdin，
+    两者必须解耦：这里提供 run(coro) 把协程丢进循环并同步等结果。
+    """
+
+    def __init__(self):
+        self._loop = None
+        self._thread = None
+        self._ready = threading.Event()
+
+    def ensure_started(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        import asyncio
+
+        def _target():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self._loop = loop
+            self._ready.set()
+            loop.run_forever()
+
+        self._thread = threading.Thread(target=_target, daemon=True,
+                                        name="engine-asyncio")
+        self._thread.start()
+        self._ready.wait(timeout=5)
+
+    def run(self, coro, timeout=180):
+        import asyncio
+        self.ensure_started()
+        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return fut.result(timeout=timeout)
+
+    def stop(self):
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+
+
 class EngineBridge:
     """JSON-RPC 服务端：从 stdin 读请求，往 stdout 写响应/事件。"""
 
@@ -70,6 +110,7 @@ class EngineBridge:
         self._out = stdout or sys.stdout
         self._lock = threading.Lock()
         self._learner = None
+        self._runner = _AsyncRunner()
         self._methods = {
             "engine.version": self._m_version,
             "engine.ping": lambda p: {"pong": True},
@@ -78,6 +119,7 @@ class EngineBridge:
             "learner.login": self._m_learner_login,
             "learner.study_hours": self._m_study_hours,
             "learner.close": self._m_learner_close,
+            "learner.current_user": self._m_current_user,
             "study_hours.parse_text": self._m_study_hours_from_text,
             "engine.check_playwright": self._m_check_playwright,
             "engine.smoke_test": self._m_smoke_test,
@@ -229,25 +271,94 @@ class EngineBridge:
             out["error"] = f"{type(exc).__name__}: {exc}"
         return out
 
+    def _log_callback(self):
+        """把 AutoLearner 的日志回调接到 RPC 事件流上。"""
+        def _cb(msg, style=""):
+            level = "error" if str(style or "").lower() in ("red", "bold red") else "info"
+            self.log(str(msg), level)
+        return _cb
+
     def _m_learner_init(self, params):
-        from main import AutoLearner
+        """创建并初始化 AutoLearner（启动浏览器）。
+
+        这是耗时操作（首次可能还要下载 Chromium），原生端应显示等待态。
+        """
         if self._learner is not None:
             return {"ok": True, "reused": True}
-        self._learner = AutoLearner(
-            headless=bool(params.get("headless", True)),
-            workers=int(params.get("workers", 1)),
-            browser=params.get("browser", "chrome"),
-        )
-        self.log("引擎: AutoLearner 已创建", "info")
-        return {"ok": True, "reused": False}
+
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = default_browsers_path()
+        from main import AutoLearner
+
+        headless = bool(params.get("headless", True))
+        workers = int(params.get("workers", 1))
+        browser = params.get("browser", "chrome")
+        chrome_path = params.get("chrome_path", "") or ""
+        self.log(f"正在启动浏览器（headless={headless}, browser={browser}）", "info")
+
+        learner = AutoLearner(headless=headless, workers=workers, browser=browser)
+
+        async def _do_init():
+            await learner.init(log_callback=self._log_callback(),
+                               chrome_path=chrome_path)
+
+        self._runner.run(_do_init(), timeout=int(params.get("timeout", 300)))
+        self._learner = learner
+        self.log("浏览器已就绪", "info")
+        return {"ok": True, "reused": False, "headless": headless,
+                "workers": workers, "browser": browser}
 
     def _m_learner_login(self, params):
-        raise NotImplementedError("登录需在后续版本接入（需异步事件循环）")
+        """登录。返回登录后的用户名。"""
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+        username = params.get("username", "") or ""
+        password = params.get("password", "") or ""
+        auto_login = bool(params.get("auto_login", True))
+
+        async def _do_login():
+            await self._learner.login(username=username, password=password,
+                                      auto_login=auto_login,
+                                      log_callback=self._log_callback())
+            try:
+                return await self._learner.current_user_name()
+            except Exception:
+                return ""
+
+        name = self._runner.run(_do_login(), timeout=int(params.get("timeout", 300)))
+        return {"ok": True, "user": name or ""}
+
+    def _m_current_user(self, _params):
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+
+        async def _do():
+            return await self._learner.current_user_name()
+
+        try:
+            return {"user": self._runner.run(_do(), timeout=60) or ""}
+        except Exception as exc:
+            return {"user": "", "error": str(exc)}
 
     def _m_study_hours(self, params):
-        raise NotImplementedError("学时查询需浏览器，后续版本接入")
+        """查询学时（集中培训 / 网络自学 / 应训时长）。"""
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+        force = bool(params.get("force", False))
+
+        async def _do():
+            return await self._learner._get_study_hours(force=force)
+
+        data = self._runner.run(_do(), timeout=int(params.get("timeout", 180)))
+        return data or {}
 
     def _m_learner_close(self, _params):
+        if self._learner is not None:
+            try:
+                async def _do():
+                    await self._learner.close()
+                self._runner.run(_do(), timeout=60)
+            except Exception as exc:
+                self.log(f"关闭浏览器时出错: {exc}", "warning")
         self._learner = None
         return {"ok": True}
 

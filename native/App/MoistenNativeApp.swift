@@ -167,22 +167,91 @@ struct DashboardView: View {
 
 struct OverviewCard: View {
     @EnvironmentObject private var engine: EngineClient
+    @State private var hours: StudyHours?
+    @State private var loading = false
+    @State private var message: String?
+
+    private func fmt(_ v: Double) -> String {
+        v == v.rounded() ? String(format: "%.0f", v) : String(format: "%.2f", v)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("今日概览").font(.title2.weight(.semibold))
-            HStack(spacing: 16) {
-                MetricTile(title: "集中培训", value: "—", unit: "学时", tint: .blue)
-                MetricTile(title: "网络自学", value: "—", unit: "学时", tint: .teal)
-                MetricTile(title: "目标进度", value: "—", unit: "%", tint: .purple)
+            HStack {
+                Text("今日概览").font(.title2.weight(.semibold))
+                Spacer()
+                Button {
+                    Task { await refresh() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                .disabled(loading || engine.state != .ready)
             }
-            Text("引擎能力：\(engine.capabilities.joined(separator: "、"))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+
+            HStack(spacing: 16) {
+                MetricTile(title: "集中培训",
+                           value: hours.map { fmt($0.central) } ?? "—",
+                           unit: "学时", tint: .blue)
+                MetricTile(title: "网络自学",
+                           value: hours.map { fmt($0.online) } ?? "—",
+                           unit: "学时", tint: .teal)
+                MetricTile(title: "完成进度",
+                           value: hours.map { String(format: "%.0f", $0.progress * 100) } ?? "—",
+                           unit: "%", tint: .purple)
+            }
+
+            if let hours, hours.requiredTotal > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: hours.progress)
+                    Text("已训 \(fmt(hours.total)) / 应训 \(fmt(hours.requiredTotal)) 学时")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            } else if hours == nil && !loading {
+                Text("点击「刷新」从学习中心拉取学时")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取学时…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// 先确保浏览器已就绪，再查询学时
+    private func refresh() async {
+        guard engine.state == .ready else { return }
+        loading = true
+        message = nil
+        defer { loading = false }
+
+        // 1) 初始化浏览器（幂等，已创建则直接复用）
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            engine.initLearner(headless: true, browser: "chromium") { result in
+                if case .failure(let err) = result { message = err.localizedDescription }
+                cont.resume()
+            }
+        }
+        guard message == nil else { return }
+
+        // 2) 查学时
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            engine.fetchStudyHours { result in
+                switch result {
+                case .success(let h): hours = h
+                case .failure(let err): message = err.localizedDescription
+                }
+                cont.resume()
+            }
+        }
     }
 }
 

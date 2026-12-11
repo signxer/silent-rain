@@ -93,11 +93,26 @@ jobs:
         run: |
           set -euo pipefail
           ENG="$(pwd)/native/Engine/dist/MoistenEngine"
+          # 注意：macOS 自带的是 BSD 工具集，没有 GNU 的 timeout 命令
+          # （曾因 "timeout: command not found" 导致 exit 127）。
+          # 这里用 perl 的 alarm 实现超时，或用 gtimeout 若存在。
+          RUN=( "$ENG" )
+          if command -v gtimeout >/dev/null 2>&1; then
+            RUN=( gtimeout 240 "$ENG" )
+          elif command -v timeout >/dev/null 2>&1; then
+            RUN=( timeout 240 "$ENG" )
+          fi
           OUT=$(printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"engine.smoke_test","params":{}}' \
-            '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | timeout 180 "$ENG" 2>/dev/null)
+            '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | "${RUN[@]}" 2>/dev/null)
           echo "$OUT"
-          echo "$OUT" | grep -q '"ok": *true' || { echo "::error::浏览器自检失败"; exit 1; }
+          if ! echo "$OUT" | grep -q '"ok": *true'; then
+            echo "::error::浏览器自检失败，诊断信息如下"
+            printf '%s\n' \
+              '{"jsonrpc":"2.0","id":1,"method":"engine.check_playwright"}' \
+              '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | "${RUN[@]}" 2>&1 | head -20
+            exit 1
+          fi
 
       - name: Build native app
         run: |

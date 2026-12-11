@@ -162,6 +162,45 @@ final class EngineClient: ObservableObject {
         stdinPipe.fileHandleForWriting.write(Data(line.utf8))
     }
 
+    // MARK: - 业务调用
+
+    /// 初始化引擎浏览器（首次可能较慢：下载 Chromium）
+    func initLearner(headless: Bool, browser: String,
+                     completion: @escaping (Result<Void, Error>) -> Void) {
+        call("learner.init",
+             params: ["headless": headless, "browser": browser,
+                      "timeout": 300]) { result in
+            switch result {
+            case .success:
+                DispatchQueue.main.async { completion(.success(())) }
+            case .failure(let err):
+                DispatchQueue.main.async { completion(.failure(err)) }
+            }
+        }
+    }
+
+    /// 查询学时
+    func fetchStudyHours(completion: @escaping (Result<StudyHours, Error>) -> Void) {
+        call("learner.study_hours", params: ["force": false]) { result in
+            switch result {
+            case .success(let value):
+                guard let dict = value as? [String: Any] else {
+                    completion(.failure(RPCError(code: -3, message: "学时返回格式异常")))
+                    return
+                }
+                let hours = StudyHours(from: dict)
+                DispatchQueue.main.async { completion(.success(hours)) }
+            case .failure(let err):
+                DispatchQueue.main.async { completion(.failure(err)) }
+            }
+        }
+    }
+
+    /// 关闭引擎浏览器
+    func closeLearner() {
+        call("learner.close", params: [:]) { _ in }
+    }
+
     // MARK: - 解析 stdout
 
     private func consume(_ data: Data) {
@@ -239,5 +278,32 @@ final class EngineClient: ObservableObject {
         env["PYTHONUNBUFFERED"] = "1"      // 关键：否则 stdout 被缓冲，事件会延迟
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
+    }
+}
+
+/// 学时数据模型（对应引擎 learner.study_hours 的返回）
+struct StudyHours: Equatable {
+    var central: Double = 0          // 集中培训已训
+    var online: Double = 0           // 网络自学已训
+    var requiredCentral: Double = 0  // 集中培训应训
+    var requiredOnline: Double = 0   // 网络自学应训
+
+    init(from dict: [String: Any]) {
+        func num(_ key: String) -> Double {
+            if let d = dict[key] as? Double { return d }
+            if let i = dict[key] as? Int { return Double(i) }
+            if let n = dict[key] as? NSNumber { return n.doubleValue }
+            return 0
+        }
+        central = num("central")
+        online = num("online")
+        requiredCentral = num("required_central")
+        requiredOnline = num("required_online")
+    }
+
+    var total: Double { central + online }
+    var requiredTotal: Double { requiredCentral + requiredOnline }
+    var progress: Double {
+        requiredTotal > 0 ? min(1.0, total / requiredTotal) : 0
     }
 }
