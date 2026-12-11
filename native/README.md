@@ -75,7 +75,11 @@ native/
 | `learner.current_user` | 读取当前用户名 |
 | `learner.study_hours` | 查询已训/应训学时 |
 | `learner.learn_urls` | 手动模式学习（长任务，进度走事件流） |
+| `learner.learn_auto` | 自动模式（标签筛选；online/central 两种） |
+| `learner.apply_exam_settings` | 下发考试答题设置 |
 | `learner.cancel` | 协作式中止学习 |
+| `config.get` / `config.set` | 读写配置（合并语义，与主线共用同一份） |
+| `update.check` | 检查更新（失败必须报错，不谎报最新） |
 | `learner.close` | 关闭浏览器 |
 | `engine.check_playwright` | 自检 playwright / 浏览器路径 |
 | `engine.smoke_test` | 端到端自检：真启动浏览器开页面 |
@@ -133,9 +137,12 @@ printf '%s\n' \
 - [x] **浏览器能力**（`_AsyncRunner` 常驻事件循环；实测能启动 Chromium）
 - [x] **登录 / 学时查询 / 学习流程**（进度与日志实时推送）
 - [x] **CI 全绿**（`build-native.yml`：引擎构建 → 双冒烟 → Swift → .app → zip）
-- [ ] 考试模块
-- [ ] 自动模式（按标签筛选）
-- [ ] 断点续跑 / 配置持久化
+- [x] **自动模式**（标签筛选；网络自学 / 集中培训专题班）
+- [x] **配置持久化**（与主线共用 `moisten_config.json`，合并写入）
+- [x] **考试设置**（复用 main.py 的 apply_exam_settings）
+- [x] **自更新**（下载 zip → ditto 解压 → 校验 → 原子替换+回滚 → 重启）
+- [x] **原生 Release 发布**（`native-v*` 标签触发）
+- [ ] 断点续跑交互
 - [ ] 正式签名与公证（当前 ad-hoc）
 
 ## 实测数据
