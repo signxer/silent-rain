@@ -111,6 +111,8 @@ class EngineBridge:
         self._lock = threading.Lock()
         self._learner = None
         self._runner = _AsyncRunner()
+        self._cancel = threading.Event()
+        self._learning = False
         self._methods = {
             "engine.version": self._m_version,
             "engine.ping": lambda p: {"pong": True},
@@ -120,6 +122,8 @@ class EngineBridge:
             "learner.study_hours": self._m_study_hours,
             "learner.close": self._m_learner_close,
             "learner.current_user": self._m_current_user,
+            "learner.learn_urls": self._m_learn_urls,
+            "learner.cancel": self._m_learner_cancel,
             "study_hours.parse_text": self._m_study_hours_from_text,
             "engine.check_playwright": self._m_check_playwright,
             "engine.smoke_test": self._m_smoke_test,
@@ -350,6 +354,66 @@ class EngineBridge:
 
         data = self._runner.run(_do(), timeout=int(params.get("timeout", 180)))
         return data or {}
+
+    def _m_learn_urls(self, params):
+        """手动模式：按 URL 列表学习（课程 / 专题班 / 考试）。
+
+        这是一个长任务：进度与日志通过 engine.progress / engine.log 事件
+        持续推送，原生端据此更新界面。调用方需要异步等待其完成。
+        """
+        if self._learner is None:
+            raise RuntimeError("请先调用 learner.init")
+        if self._learning:
+            raise RuntimeError("已有学习任务在运行")
+
+        urls = [u for u in (params.get("urls") or []) if isinstance(u, str) and u.strip()]
+        if not urls:
+            raise ValueError("urls 不能为空")
+        workers = int(params.get("workers", 1))
+
+        self._cancel.clear()
+        self._learning = True
+
+        def _on_progress(payload):
+            # main.py 的进度回调可能传 dict 或数字，统一转成事件
+            if isinstance(payload, dict):
+                self.emit("engine.progress", {
+                    "done": int(payload.get("done", 0) or 0),
+                    "total": int(payload.get("total", 0) or 0),
+                    "phase": payload.get("phase", ""),
+                })
+            else:
+                self.emit("engine.progress", {"done": int(payload or 0), "total": 0})
+
+        def _on_hours(value):
+            self.emit("engine.hours", {"value": value})
+
+        async def _do():
+            try:
+                await self._learner.learn_from_urls(
+                    urls, workers=workers,
+                    progress_callback=_on_progress,
+                    hours_callback=_on_hours,
+                    log_callback=self._log_callback(),
+                )
+            finally:
+                self._learning = False
+
+        try:
+            self._runner.run(_do(), timeout=int(params.get("timeout", 86400)))
+        finally:
+            self._learning = False
+        return {"ok": True, "count": len(urls)}
+
+    def _m_learner_cancel(self, _params):
+        """请求中止当前学习任务（协作式：置位 stop_event）。"""
+        if self._learner is not None:
+            try:
+                self._learner._stop_event.set()
+            except Exception:
+                pass
+        self._cancel.set()
+        return {"ok": True, "cancelling": True}
 
     def _m_learner_close(self, _params):
         if self._learner is not None:

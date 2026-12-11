@@ -70,17 +70,44 @@ native/
 | `engine.ping` | 探活 |
 | `engine.capabilities` | 引擎能力列表 |
 | `study_hours.parse_text` | 学时解析（纯函数，无需浏览器） |
-| `learner.init` | 创建 AutoLearner（浏览器相关） |
+| `learner.init` | 启动浏览器（含首次下载 Chromium） |
+| `learner.login` | 登录并返回用户名 |
+| `learner.current_user` | 读取当前用户名 |
+| `learner.study_hours` | 查询已训/应训学时 |
+| `learner.learn_urls` | 手动模式学习（长任务，进度走事件流） |
+| `learner.cancel` | 协作式中止学习 |
+| `learner.close` | 关闭浏览器 |
+| `engine.check_playwright` | 自检 playwright / 浏览器路径 |
+| `engine.smoke_test` | 端到端自检：真启动浏览器开页面 |
 | `engine.shutdown` | 退出 |
-
-> 登录、学时查询等需要浏览器 + 异步事件循环，尚未接入。
 
 ## 构建
 
+### 1. 引擎（必须先构建，Swift 端会去找它）
+
+```bash
+bash native/Engine/build_engine.sh
+# 产物：native/Engine/dist/MoistenEngine（约 55MB，自包含）
+```
+
+### 2. Swift 应用
+
 ```bash
 cd native
-swift build                 # 产物：.build/out/Products/Debug/MoistenNative
+swift build -c release      # 产物在 .build/out/Products/Release/
 swift run                   # 直接运行
+```
+
+### 3. 组装 .app
+
+CI 会自动完成；本地手工组装见 `.github/workflows/build-native.yml`
+的 "Assemble .app bundle" 步骤。核心结构：
+
+```
+Moisten.app/Contents/
+├── MacOS/MoistenNative                       Swift 壳（584KB）
+├── Resources/engine/MoistenEngine            引擎（55MB，自包含）
+└── Info.plist                                LSMinimumSystemVersion=26.0
 ```
 
 > 若在受限环境（如沙箱）编译失败，需要：
@@ -101,12 +128,27 @@ printf '%s\n' \
 
 - [x] JSON-RPC 桥（引擎侧，可独立运行）
 - [x] Swift RPC 客户端（子进程管理 + 逐行解析 + 事件分发）
-- [x] 原生 SwiftUI 界面骨架（侧栏 / 概览 / 设置 / 日志 / 引擎状态胶囊）
-- [x] 编译通过（Swift 6.4 / macOS 26 SDK）
-- [ ] 引擎打包进 .app（内嵌 Python 或复用系统 python3）
-- [ ] 登录 / 学时查询接入（需要 asyncio 事件循环 + 进度事件）
-- [ ] 学习流程控制（开始/停止、并发线程、日志流）
+- [x] 原生 SwiftUI 界面（侧栏 / 概览 / 学习 / 设置 / 日志）
+- [x] **引擎独立打包**（PyInstaller 单文件，用户无需装 Python）
+- [x] **浏览器能力**（`_AsyncRunner` 常驻事件循环；实测能启动 Chromium）
+- [x] **登录 / 学时查询 / 学习流程**（进度与日志实时推送）
+- [x] **CI 全绿**（`build-native.yml`：引擎构建 → 双冒烟 → Swift → .app → zip）
 - [ ] 考试模块
+- [ ] 自动模式（按标签筛选）
+- [ ] 断点续跑 / 配置持久化
+- [ ] 正式签名与公证（当前 ad-hoc）
+
+## 实测数据
+
+| 项目 | 结果 |
+|---|---|
+| Swift 可执行 | 584 KB |
+| 引擎可执行 | 55 MB（自包含 Python + playwright） |
+| 完整 .app | **56 MB**（对比 Python/Qt 版 78 MB） |
+| 引擎版本读取 | 2.4.35 ✅ |
+| 学时解析（打包后） | 已训 242/14.25、应训 90/50 ✅ |
+| 浏览器启动（打包后） | 成功，读到页面标题 ✅ |
+| CI | 13/13 步骤通过 ✅ |
 
 ## 与主线的关系
 
@@ -115,6 +157,8 @@ printf '%s\n' \
 
 ## 已知限制
 
-- 依赖系统 `python3`（未内嵌解释器），所以要求用户机器装过 Python；
-  正式产品化时应内嵌独立运行时。
-- 引擎目前是同步阻塞式，长任务需要改成异步 + 事件推送。
+- 引擎为**同步阻塞式** RPC：`learner.learn_urls` 在任务完成前不返回，
+  进度只能靠事件推送。如需中途取消，用 `learner.cancel`。
+- Chromium 不打进安装包（否则 +150MB），首次使用时按需下载到
+  `~/Library/Caches/ms-playwright`（与主线共用同一目录）。
+- 当前为 ad-hoc 签名，分发给他人时仍需右键打开或 `xattr -dr`。

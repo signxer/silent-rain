@@ -30,6 +30,7 @@ struct ContentView: View {
 
     enum Tab: String, CaseIterable, Identifiable {
         case dashboard = "概览"
+        case learn = "学习"
         case settings = "设置"
         case logs = "日志"
         var id: String { rawValue }
@@ -37,6 +38,7 @@ struct ContentView: View {
         var symbol: String {
             switch self {
             case .dashboard: return "book.closed"
+            case .learn: return "play.circle"
             case .settings: return "gearshape"
             case .logs: return "text.alignleft"
             }
@@ -58,6 +60,7 @@ struct ContentView: View {
             Group {
                 switch selectedTab {
                 case .dashboard: DashboardView()
+                case .learn: LearnView()
                 case .settings: SettingsView()
                 case .logs: LogsView()
                 }
@@ -339,6 +342,160 @@ struct LogsView: View {
             .background(.background.secondary)
             .onChange(of: engine.recentLogs.count) { _, newValue in
                 if newValue > 0 { proxy.scrollTo(newValue - 1, anchor: .bottom) }
+            }
+        }
+    }
+}
+
+// MARK: - 学习
+
+struct LearnView: View {
+    @EnvironmentObject private var engine: EngineClient
+    @State private var urlText = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var workers = 3
+    @State private var running = false
+    @State private var status: String?
+    @State private var isError = false
+
+    private var urls: [String] {
+        urlText.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                credentialsCard
+                urlCard
+                actionCard
+            }
+            .padding(24)
+        }
+        .background(.background)
+    }
+
+    private var credentialsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("账号").font(.title3.weight(.semibold))
+            TextField("用户名", text: $username)
+                .textFieldStyle(.roundedBorder)
+            SecureField("密码", text: $password)
+                .textFieldStyle(.roundedBorder)
+            Text("留空则使用已保存的登录态（浏览器会话缓存）。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var urlCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("学习地址").font(.title3.weight(.semibold))
+                Spacer()
+                Text("每行一个，共 \(urls.count) 个")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextEditor(text: $urlText)
+                .font(.system(.body, design: .monospaced))
+                .frame(minHeight: 140)
+                .padding(8)
+                .background(.background.secondary,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Text("支持课程页、专题班详情页与考试页地址。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var actionCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Stepper("并发：\(workers)", value: $workers, in: 1...20)
+                    .frame(maxWidth: 200)
+
+                Button(action: start) {
+                    Label("开始学习", systemImage: "play.fill")
+                        .frame(minWidth: 96)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(running || engine.state != .ready || urls.isEmpty)
+
+                Button(action: { engine.cancelLearning() }) {
+                    Label("停止", systemImage: "stop.fill")
+                }
+                .disabled(!running)
+            }
+
+            if engine.progressTotal > 0 {
+                ProgressView(value: Double(engine.progressDone),
+                             total: Double(engine.progressTotal))
+                Text("进度 \(engine.progressDone) / \(engine.progressTotal)")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if running {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("运行中…（详见日志页）")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if let status {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(isError ? .orange : .secondary)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func start() {
+        running = true
+        status = nil
+        isError = false
+
+        // 1) 确保浏览器就绪
+        engine.initLearner(headless: true, browser: "chromium") { initResult in
+            if case .failure(let e) = initResult {
+                running = false; isError = true
+                status = "浏览器启动失败：\(e.localizedDescription)"
+                return
+            }
+            // 2) 可选登录
+            let beginLearning = {
+                engine.learnURLs(urls, workers: workers) { result in
+                    running = false
+                    switch result {
+                    case .success:
+                        status = "学习任务已结束"
+                    case .failure(let e):
+                        isError = true
+                        status = "学习失败：\(e.localizedDescription)"
+                    }
+                }
+            }
+            if username.isEmpty && password.isEmpty {
+                beginLearning()
+            } else {
+                engine.login(username: username, password: password,
+                             autoLogin: true) { loginResult in
+                    switch loginResult {
+                    case .success(let name):
+                        status = name.isEmpty ? "已登录" : "已登录：\(name)"
+                        beginLearning()
+                    case .failure(let e):
+                        running = false; isError = true
+                        status = "登录失败：\(e.localizedDescription)"
+                    }
+                }
             }
         }
     }

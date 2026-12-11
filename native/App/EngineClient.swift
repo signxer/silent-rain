@@ -28,6 +28,8 @@ final class EngineClient: ObservableObject {
     @Published private(set) var version: String = "—"
     @Published private(set) var capabilities: [String] = []
     @Published private(set) var recentLogs: [String] = []
+    @Published private(set) var progressDone: Int = 0
+    @Published private(set) var progressTotal: Int = 0
 
     var onEvent: ((Event) -> Void)?
 
@@ -201,6 +203,43 @@ final class EngineClient: ObservableObject {
         call("learner.close", params: [:]) { _ in }
     }
 
+    /// 手动模式：按 URL 学习（长任务，进度走事件流）
+    func learnURLs(_ urls: [String], workers: Int,
+                   completion: @escaping (Result<Void, Error>) -> Void) {
+        guard !urls.isEmpty else {
+            completion(.failure(RPCError(code: -4, message: "请至少输入一个 URL")))
+            return
+        }
+        call("learner.learn_urls",
+             params: ["urls": urls, "workers": workers]) { result in
+            switch result {
+            case .success: DispatchQueue.main.async { completion(.success(())) }
+            case .failure(let e): DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
+    /// 请求中止当前学习任务
+    func cancelLearning() {
+        call("learner.cancel", params: [:]) { _ in }
+    }
+
+    /// 登录
+    func login(username: String, password: String, autoLogin: Bool,
+               completion: @escaping (Result<String, Error>) -> Void) {
+        call("learner.login",
+             params: ["username": username, "password": password,
+                      "auto_login": autoLogin]) { result in
+            switch result {
+            case .success(let v):
+                let name = (v as? [String: Any])?["user"] as? String ?? ""
+                DispatchQueue.main.async { completion(.success(name)) }
+            case .failure(let e):
+                DispatchQueue.main.async { completion(.failure(e)) }
+            }
+        }
+    }
+
     // MARK: - 解析 stdout
 
     private func consume(_ data: Data) {
@@ -240,6 +279,8 @@ final class EngineClient: ObservableObject {
                 let done = params["done"] as? Int ?? 0
                 let total = params["total"] as? Int ?? 0
                 DispatchQueue.main.async {
+                    self.progressDone = done
+                    self.progressTotal = total
                     self.onEvent?(.progress(done: done, total: total))
                 }
             } else {
