@@ -311,8 +311,6 @@ jobs:
           print(json.dumps(data, ensure_ascii=False))
           PYEOF
           cat /tmp/releases.json
-          {"tag":"${TAG}","assets":[{"name":"Windows","file":"Moisten-${VER}-Windows.exe","size":${WIN_SIZE}},{"name":"macOS","file":"Moisten-${VER}-macOS.pkg","size":${MAC_SIZE}}$( [ "$MAC_ZIP_SIZE" != "0" ] && echo ",\"name\":\"macOS-zip\",\"file\":\"Moisten-${VER}-macOS.zip\",\"size\":${MAC_ZIP_SIZE}" | sed 's/name/{"name/; s/size":/size":/' )],"notes":${NOTES_JSON}}
-          EOF
           gh api repos/$RELEASE_REPO/contents/releases.json \
             --method PUT \
             --field message="update releases.json for ${TAG}" \

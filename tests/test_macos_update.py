@@ -785,3 +785,44 @@ class ReleasePipelineTests(unittest.TestCase):
     def test_release_uploads_all_artifacts(self):
         text = self._wf()
         self.assertIn("files: artifacts/**/*", text)
+
+
+class ReleaseScriptHygieneTests(unittest.TestCase):
+    """发布脚本的卫生检查 —— 防止 heredoc 残留导致 shell 误执行。
+
+    实测事故：v2.4.33 的 release job 报
+      line 95: tag:v2.4.33: command not found  (exit 127)
+    原因是改 releases.json 生成方式时，旧 heredoc 的 JSON 行残留在脚本里，
+    bash 把它当成命令执行。
+    """
+
+    def _wf(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_stray_heredoc_json_leftover(self):
+        """run 块里不应出现裸的 {"tag": ... } 行（会被当命令执行）。"""
+        text = self._wf()
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith('{"tag"'):
+                self.fail(f"发现裸 JSON 行（会被 shell 当命令）: {stripped[:60]}")
+
+    def test_yaml_is_parseable(self):
+        try:
+            import yaml
+        except ImportError:  # pragma: no cover
+            self.skipTest("未安装 PyYAML")
+        import yaml as _y
+        with open(os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), ".github", "workflows", "build.yml"),
+                encoding="utf-8") as f:
+            data = _y.safe_load(f)
+        self.assertIn("release", data["jobs"])
+
+    def test_releases_json_built_by_python(self):
+        text = self._wf()
+        self.assertIn("python3 - > /tmp/releases.json", text)
+        self.assertIn("zip_size > 0", text)

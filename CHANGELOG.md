@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.4.34
+- fix(release): **发布流程失败（exit 127: `tag:v2.4.33: command not found`）**。v2.4.33 改动 `releases.json` 生成方式时，旧的 heredoc 残留了一行裸 JSON 在脚本里，bash 把它当成命令执行，导致 `Sync to release repo` 整个失败 —— 发布页因此没有更新到 .zip
+- test(release): 新增发布脚本卫生检查：扫描 workflow 里是否存在裸 JSON 行（会被 shell 误执行）、YAML 可解析、releases.json 必须由 Python 生成。这类问题隐蔽且致命，加测试锁死
+
 ## 2.4.33
 - fix(release): **发布页缺少 macOS .zip**。v2.4.32 的 zip 已正常生成（82MB）并上传为 artifact，但 `actions/upload-artifact` 的 `path` 只写了 `dist/*.pkg` —— **zip 没被带上**，于是 release 里只有 pkg/exe，`releases.json` 还出现了一个 `size: 0` 的 `macOS-zip` 坏条目（下载必然失败）。已把 `dist/*.zip` 加入 artifact 路径
 - fix(release): `releases.json` 改为用 Python 生成（原 shell 拼接易错）；**zip 缺失时不写该条目**（客户端自动回落 pkg），并输出 CI warning，不再产生 size=0 的坏数据
