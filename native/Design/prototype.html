@@ -2,732 +2,645 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>润物 Moisten · 原生设计原型</title>
+<title>润物 Moisten · 设计原型 v3</title>
 <style>
 :root{
-  /* macOS 系统语义色 */
-  --bg:            #ECECEC;
-  --content-bg:    #FFFFFF;
-  --sidebar-mat:   rgba(246,246,246,0.82);
-  --toolbar-mat:   rgba(250,250,250,0.86);
-  --text:          #1D1D1F;
-  --text-2:        #6E6E73;
-  --text-3:        #8E8E93;
-  --separator:     rgba(0,0,0,0.09);
-  --separator-2:   rgba(0,0,0,0.055);
-  --accent:        #007AFF;      /* 系统蓝（会随用户强调色变化） */
-  --accent-soft:   rgba(0,122,255,0.11);
-  --green:         #28CD41;
-  --green-soft:    rgba(40,205,65,0.13);
-  --orange:        #FF9500;
-  --card:          #FFFFFF;
-  --card-border:   rgba(0,0,0,0.06);
-  --shadow-sm:     0 1px 2px rgba(0,0,0,0.05);
-  --shadow-md:     0 2px 8px rgba(0,0,0,0.07), 0 8px 24px -12px rgba(0,0,0,0.14);
-  --r-card:        10px;   /* macOS 卡片圆角 */
-  --r-ctrl:        6px;    /* 控件圆角 */
+  --bg:#F5F5F7; --card:#FFFFFF;
+  --text:#1D1D1F; --t2:#6E6E73; --t3:#98989D;
+  --line:rgba(0,0,0,0.08); --line2:rgba(0,0,0,0.05);
+  --blue:#0A84FF; --teal:#30B0C7; --green:#30D158;
+  --orange:#FF9F0A; --purple:#BF5AF2; --pink:#FF375F;
+  --r:14px; --r-sm:8px;
+  --shadow:0 1px 2px rgba(0,0,0,.04), 0 4px 14px -6px rgba(0,0,0,.10);
 }
-
 *{margin:0;padding:0;box-sizing:border-box;}
 html,body{height:100%;}
-
 body{
-  /* 系统字体：带 optical sizing 与跟踪表 */
-  font: 13px/1.45 -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
-  font-optical-sizing: auto;
-  color: var(--text);
-  -webkit-font-smoothing: antialiased;
-  background: var(--bg);
-  overflow: hidden;
+  font:13px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;
+  color:var(--text);-webkit-font-smoothing:antialiased;
+  background:var(--bg);overflow:hidden;font-optical-sizing:auto;
 }
-
 .app{display:flex;height:100%;}
 
-/* ── 侧栏：heavier material，content 从其下方滚过 ── */
+/* ── 侧栏 ── */
 .rail{
-  width:220px;flex:none;position:relative;overflow:hidden;
-  background: var(--sidebar-mat);
-  -webkit-backdrop-filter: saturate(180%) blur(24px);
-  backdrop-filter: saturate(180%) blur(24px);
-  border-right:1px solid var(--separator);
-  display:flex;flex-direction:column;
-  padding:52px 0 0;   /* 顶部让出标题栏 */
+  width:210px;flex:none;display:flex;flex-direction:column;
+  background:rgba(246,246,248,.75);
+  -webkit-backdrop-filter:saturate(180%) blur(30px);
+  backdrop-filter:saturate(180%) blur(30px);
+  border-right:1px solid var(--line);
+  padding:14px 10px 0;
 }
-.brand{display:flex;align-items:center;gap:9px;padding:0 16px 14px;}
+.brand{display:flex;align-items:center;gap:9px;padding:0 6px 14px;}
 .logo{
-  width:30px;height:30px;border-radius:7px;flex:none;display:grid;place-items:center;
-  background:linear-gradient(160deg,#6FB9F7,#0A84FF);
-  color:#fff;font-size:14px;font-weight:700;
-  box-shadow:0 1px 2px rgba(0,0,0,.14), inset 0 0.5px 0 rgba(255,255,255,.4);
+  width:28px;height:28px;border-radius:7px;flex:none;display:grid;place-items:center;
+  background:linear-gradient(160deg,#5AC8FA,#0A84FF);color:#fff;
+  font-size:13px;font-weight:700;
+  box-shadow:0 1px 3px rgba(10,132,255,.35), inset 0 .5px 0 rgba(255,255,255,.5);
 }
-.bname{font-size:13px;font-weight:600;letter-spacing:-0.08px;}
-.btag{font-size:10.5px;color:var(--text-3);margin-top:-1px;}
+.bname{font-size:13px;font-weight:600;letter-spacing:-.1px;}
+.btag{font-size:10px;color:var(--t3);margin-top:-1px;}
 
-.nav{display:flex;flex-direction:column;gap:1px;padding:0 8px;}
+.grp{font-size:10px;font-weight:600;color:var(--t3);letter-spacing:.05em;
+  padding:10px 10px 5px;text-transform:uppercase;}
 .ni{
-  display:flex;align-items:center;gap:8px;
-  height:28px;padding:0 8px;border-radius:var(--r-ctrl);
-  font-size:13px;color:var(--text);cursor:default;
-  transition: background 90ms ease;
+  display:flex;align-items:center;gap:8px;height:30px;padding:0 9px;
+  border-radius:var(--r-sm);font-size:13px;cursor:default;color:var(--text);
+  transition:background 100ms ease;
 }
-.ni .ic{
-  width:16px;text-align:center;font-size:13px;color:var(--text-2);
-  flex:none;
-}
-.ni:hover{background:rgba(0,0,0,0.045);}
-.ni.on{background:var(--accent-soft);color:var(--accent);font-weight:500;}
-.ni.on .ic{color:var(--accent);}
-.nav-sep{height:1px;background:var(--separator);margin:7px 8px;}
+.ni .ic{width:16px;font-size:13px;color:var(--t2);text-align:center;flex:none;}
+.ni:hover{background:rgba(0,0,0,.045);}
+.ni.on{background:rgba(0,0,0,.075);font-weight:500;}
 
-/* 水波：减淡为背景纹理，不与导航争夺注意力 */
-.waves{position:absolute;left:0;right:0;bottom:0;height:150px;pointer-events:none;opacity:.5;}
-.sign{position:absolute;left:16px;bottom:10px;pointer-events:none;}
-.sign div{font-size:10.5px;font-style:italic;color:var(--text-3);line-height:1.6;opacity:.75;}
-.sign div:last-child{padding-left:22px;}
+/* ── 主区 ── */
+.main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);}
+.cnt{flex:1;min-height:0;overflow-y:auto;padding:0 26px 26px;}
+.cnt[hidden]{display:none!important;}
 
-/* ── 内容区 ── */
-.main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;
-  background:var(--content-bg);position:relative;}
-.cnt{flex:1;min-height:0;overflow-y:auto;padding:22px 24px 28px;}
-.cnt[hidden]{display:none !important;}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 26px 10px;flex:none;}
+.crumb{font-size:12px;color:var(--t3);}
+.crumb b{color:var(--text);font-weight:500;}
+.topbar .right{margin-left:auto;display:flex;align-items:center;gap:8px;}
+.search{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;
+  background:rgba(0,0,0,.045);border-radius:var(--r-sm);font-size:12px;color:var(--t3);}
+.ibtn{width:28px;height:28px;border-radius:var(--r-sm);display:grid;place-items:center;
+  color:var(--t2);font-size:13px;}
+.ibtn:hover{background:rgba(0,0,0,.055);}
 
-/* 页面头 */
-.page-head{position:relative;margin-bottom:18px;}
-.page-head .greet{font-size:11.5px;color:var(--text-2);margin-bottom:2px;}
-.page-head h1{
-  font-size:26px;font-weight:700;letter-spacing:-0.55px;line-height:1.18;
-}
-.page-head .sub{font-size:12px;color:var(--text-2);margin-top:2px;}
-.head-tools{
-  position:absolute;right:0;bottom:2px;
-  display:flex;align-items:center;gap:8px;
-}
-.tag{
-  height:24px;padding:0 10px;border-radius:12px;display:inline-flex;align-items:center;
-  font-size:11.5px;font-weight:500;color:var(--text-2);
-  background:rgba(120,120,128,0.10);
-}
-.tag.ok{color:var(--green);background:var(--green-soft);}
-.timer{
-  height:24px;padding:0 9px;border-radius:6px;display:inline-flex;align-items:center;
-  font:500 12px ui-monospace,"SF Mono",monospace;
-  font-variant-numeric: tabular-nums;
-  background:rgba(120,120,128,0.10);color:var(--text);
-}
-.icon-btn{
-  width:28px;height:24px;border:none;border-radius:6px;background:transparent;
-  color:var(--text-2);font-size:11px;cursor:default;
-  transition: background 90ms ease;
-}
-.icon-btn:hover{background:rgba(0,0,0,0.055);}
-.icon-btn:active{background:rgba(0,0,0,0.10);}
+.ph{margin-bottom:16px;}
+.ph h1{font-size:24px;font-weight:700;letter-spacing:-.6px;line-height:1.2;}
+.ph .ps{font-size:12.5px;color:var(--t2);margin-top:2px;}
 
-/* ── Hero：最重元素，唯一使用彩色材质的地方 ── */
+/* ── 指标卡 ── */
+.stats{display:grid;gap:10px;margin-bottom:14px;}
+.stats.c3{grid-template-columns:repeat(3,1fr);}
+.stats.c4{grid-template-columns:repeat(4,1fr);}
+.stat{
+  background:var(--card);border-radius:var(--r);padding:13px 15px;
+  box-shadow:var(--shadow);position:relative;overflow:hidden;
+  min-height:96px;display:flex;flex-direction:column;
+}
+.stat .sh{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t2);}
+.stat .sh .d{width:7px;height:7px;border-radius:50%;flex:none;}
+.stat .sv{font-size:30px;font-weight:700;letter-spacing:-1px;line-height:1.15;
+  margin-top:6px;font-variant-numeric:tabular-nums;}
+.stat .sv small{font-size:12px;font-weight:500;color:var(--t3);letter-spacing:0;margin-left:3px;}
+.stat .sf{font-size:10.5px;color:var(--t3);margin-top:auto;padding-top:4px;}
+.stat .spark{position:absolute;right:12px;top:32px;opacity:.85;}
+
+/* ── 卡片 ── */
+.card{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);padding:15px 17px;}
+.card + .card{margin-top:12px;}
+.ch{display:flex;align-items:center;gap:8px;margin-bottom:12px;}
+.ch h2{font-size:13.5px;font-weight:600;letter-spacing:-.1px;}
+.ch .m{margin-left:auto;font-size:11px;color:var(--t3);}
+.ch .cic{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;
+  font-size:12px;flex:none;}
+.grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:12px;align-items:start;}
+
+/* ── Hero ── */
 .hero{
-  position:relative;overflow:hidden;
-  display:flex;align-items:center;gap:14px;
-  padding:16px 18px;border-radius:12px;
-  background:linear-gradient(105deg, #EAF4FE 0%, #F5FAFF 52%, #EDF6FD 100%);
-  border:1px solid rgba(0,122,255,0.10);
-  box-shadow:var(--shadow-sm);
-  margin-bottom:14px;
+  position:relative;overflow:hidden;border-radius:var(--r);padding:18px 20px;
+  background:linear-gradient(115deg,#E8F2FE 0%,#F3F8FF 45%,#EAF4FD 100%);
+  box-shadow:var(--shadow);margin-bottom:12px;
+  display:flex;align-items:center;gap:16px;
+  border:1px solid rgba(10,132,255,.09);
 }
-.hero-glow{
-  position:absolute;right:-40px;top:-60px;width:220px;height:220px;border-radius:50%;
-  background:radial-gradient(circle, rgba(0,122,255,0.10), transparent 70%);
-  pointer-events:none;
-}
-.hero-icon{
-  width:38px;height:38px;border-radius:9px;flex:none;display:grid;place-items:center;
-  background:#fff;color:var(--accent);font-size:16px;
-  box-shadow:0 1px 3px rgba(0,0,0,.08);
-}
-.hero-kicker{font-size:10.5px;font-weight:600;color:var(--accent);letter-spacing:0.02em;}
-.hero-title{font-size:16px;font-weight:600;letter-spacing:-0.22px;margin-top:1px;}
-.hero-hint{font-size:11.5px;color:var(--text-2);margin-top:2px;}
-/* 呼吸指示：苹果式"进行中"，尊重 reduced-motion */
-.hero-pulse{margin-left:auto;display:flex;gap:4px;align-items:center;}
-.hero-pulse span{
-  width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.35;
-  animation: pulse 1.4s ease-in-out infinite;
-}
-.hero-pulse span:nth-child(2){animation-delay:.18s;}
-.hero-pulse span:nth-child(3){animation-delay:.36s;}
-@keyframes pulse{
-  0%,100%{opacity:.25;transform:scale(.85);}
-  50%{opacity:1;transform:scale(1);}
-}
-@media (prefers-reduced-motion: reduce){
-  .hero-pulse span{animation:none;opacity:.6;}
-}
+.hero .glow{position:absolute;right:-50px;top:-70px;width:240px;height:240px;
+  border-radius:50%;background:radial-gradient(circle,rgba(10,132,255,.13),transparent 70%);}
+.hero .ibox{width:42px;height:42px;border-radius:11px;flex:none;display:grid;place-items:center;
+  background:#fff;font-size:18px;box-shadow:0 2px 8px rgba(10,132,255,.16);}
+.hero .k{font-size:10.5px;font-weight:600;color:var(--blue);letter-spacing:.02em;}
+.hero .t{font-size:17px;font-weight:700;letter-spacing:-.3px;margin-top:1px;}
+.hero .h{font-size:11.5px;color:var(--t2);margin-top:2px;}
+.hero .go{margin-left:auto;height:34px;padding:0 20px;border:none;border-radius:9px;
+  background:var(--blue);color:#fff;font:600 13px -apple-system,"PingFang SC";
+  box-shadow:0 2px 10px rgba(10,132,255,.35);}
 
-/* ── 面板（卡片）── */
-.grid2{display:grid;grid-template-columns:1.12fr .88fr;gap:12px;margin-bottom:12px;}
-.panel{
-  background:var(--card);border-radius:var(--r-card);
-  border:1px solid var(--card-border);
-  box-shadow:var(--shadow-sm);
-  padding:14px 16px;margin-bottom:12px;
-}
-.grid2 .panel{margin-bottom:0;}
-.panel-head{display:flex;align-items:baseline;gap:8px;margin-bottom:12px;}
-.panel-head h2{font-size:13px;font-weight:600;letter-spacing:-0.08px;}
-.panel-meta{margin-left:auto;font-size:11px;color:var(--text-3);}
+/* ── 图表 ── */
+.chart{height:110px;display:flex;align-items:flex-end;gap:4px;}
+.chart .bar{flex:1;border-radius:4px 4px 1px 1px;background:rgba(10,132,255,.16);
+  position:relative;}
+.chart .bar.hi{background:var(--blue);}
+.chart-x{display:flex;gap:4px;margin-top:6px;}
+.chart-x span{flex:1;text-align:center;font-size:9px;color:var(--t3);}
 
-/* 学时三栏 */
-.stats{display:grid;grid-template-columns:1fr 1fr 1fr;}
-.stat{padding:0 12px;border-left:1px solid var(--separator-2);}
-.stat:first-child{padding-left:0;border-left:none;}
-.stat-label{font-size:11px;color:var(--text-2);}
-.stat-value{
-  font-size:22px;font-weight:600;letter-spacing:-0.5px;line-height:1.25;
-  font-variant-numeric: tabular-nums;margin-top:2px;
-}
-.stat-value small{font-size:10.5px;font-weight:400;color:var(--text-3);letter-spacing:0;margin-left:2px;}
-.stat-value.muted{color:var(--text-3);}
-.stat-foot{font-size:10.5px;color:var(--text-3);margin-top:1px;}
+.ring-wrap{display:flex;align-items:center;gap:16px;}
+.ring{width:88px;height:88px;border-radius:50%;flex:none;position:relative;
+  display:grid;place-items:center;}
+.ring::after{content:'';position:absolute;inset:9px;border-radius:50%;background:#fff;}
+.ring .rv{position:relative;z-index:1;font-size:19px;font-weight:700;letter-spacing:-.5px;
+  font-variant-numeric:tabular-nums;}
+.ring .rv small{font-size:10px;color:var(--t3);font-weight:500;}
+.legend{display:flex;flex-direction:column;gap:7px;font-size:12px;flex:1;}
+.legend .li{display:flex;align-items:center;gap:7px;}
+.legend .li .d{width:7px;height:7px;border-radius:2px;flex:none;}
+.legend .li .v{margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums;}
 
-/* 目标 */
-.goal{display:flex;align-items:center;gap:14px;}
-.goal-text{flex:1;min-width:0;}
-.goal-title{font-size:11.5px;color:var(--text-2);}
-.meter{
-  height:5px;border-radius:3px;background:rgba(120,120,128,0.14);
-  overflow:hidden;margin-top:7px;
-}
-.meter i{
-  display:block;height:100%;border-radius:3px;
-  background:linear-gradient(90deg, var(--accent), #5AC8FA);
-}
-.meter.sm{height:4px;margin-top:0;}
-.goal-foot{font-size:10.5px;color:var(--text-3);margin-top:7px;line-height:1.45;}
-.gauge{
-  width:62px;height:62px;border-radius:50%;flex:none;position:relative;
-  display:grid;place-items:center;
-  background: conic-gradient(var(--accent) 0deg 360deg);
-}
-.gauge::after{content:'';position:absolute;inset:6px;border-radius:50%;background:#fff;}
-.gauge span{
-  position:relative;z-index:1;font-size:14px;font-weight:600;letter-spacing:-0.3px;
-  font-variant-numeric:tabular-nums;
-}
-.gauge small{font-size:9px;font-weight:400;color:var(--text-3);}
+/* ── 进度列表 ── */
+.plist{display:flex;flex-direction:column;}
+.plist .pr{display:flex;align-items:center;gap:11px;padding:9px 0;
+  border-bottom:1px solid var(--line2);font-size:12.5px;}
+.plist .pr:last-child{border-bottom:none;}
+.plist .pi{width:26px;height:26px;border-radius:7px;flex:none;display:grid;place-items:center;
+  font-size:11px;font-weight:600;}
+.plist .pn{flex:1;min-width:0;}
+.plist .pn .pt{font-size:12.5px;}
+.plist .pn .ps{font-size:10.5px;color:var(--t3);margin-top:1px;}
+.plist .pb{width:88px;flex:none;}
+.plist .pv{width:42px;text-align:right;font-size:11.5px;color:var(--t2);
+  font-variant-numeric:tabular-nums;flex:none;}
+.track{height:5px;border-radius:3px;background:rgba(0,0,0,.07);overflow:hidden;}
+.track i{display:block;height:100%;border-radius:3px;}
 
-/* ── 表格 ── */
-.list{width:100%;border-collapse:collapse;}
-.list th{
-  text-align:left;font-size:10.5px;font-weight:600;color:var(--text-3);
-  padding:0 8px 7px;border-bottom:1px solid var(--separator);
-  letter-spacing:0.01em;
-}
-.list td{
-  padding:9px 8px;border-bottom:1px solid var(--separator-2);
-  font-size:12.5px;vertical-align:middle;
-}
-.list tr:last-child td{border-bottom:none;}
-.c-num{width:32px;}
-.c-prog{width:120px;}
-.c-time{width:64px;text-align:right;}
-.c-state{width:80px;text-align:right;}
-.dim{color:var(--text-3);font-variant-numeric:tabular-nums;}
-.chip{
-  display:inline-block;padding:2px 9px;border-radius:5px;
-  font-size:11px;font-weight:500;
-  background:rgba(120,120,128,0.11);color:var(--text-2);
-}
-.chip.done{background:var(--green-soft);color:#1B9E33;}
-.chip.live{background:var(--accent-soft);color:var(--accent);}
+/* ── 设置块 ── */
+.setgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.setblock{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);
+  padding:15px 17px;display:flex;flex-direction:column;gap:11px;}
+.setblock .sbi{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:14px;}
+.setblock h3{font-size:13px;font-weight:600;letter-spacing:-.1px;}
+.setblock p{font-size:11.5px;color:var(--t2);line-height:1.5;}
+.setblock .ctrl{margin-top:auto;display:flex;align-items:center;gap:10px;}
 
-/* ── 表单（系统设置范式：分组卡 + 行内标签）── */
-.form-card{
-  background:var(--card);border-radius:var(--r-card);
-  border:1px solid var(--card-border);box-shadow:var(--shadow-sm);
-  overflow:hidden;margin-bottom:12px;
-}
-.row{
-  display:flex;align-items:center;gap:10px;
-  min-height:38px;padding:6px 14px;font-size:13px;
-}
-.row + .row{border-top:1px solid var(--separator-2);}
-.row > label{width:88px;flex:none;color:var(--text);}
-.row-note{font-size:11.5px;color:var(--text-3);}
-.row-note.wide{flex:1;min-width:0;}
-.row-value{margin-left:auto;font-size:12.5px;color:var(--text-2);}
-.row-tilde{color:var(--text-3);font-size:12px;}
-.row-sub{
-  padding:0 14px 9px 112px;font-size:11px;color:var(--text-3);
-  line-height:1.5;
-}
-
-.field{
-  flex:1;min-width:0;height:26px;border-radius:var(--r-ctrl);
-  border:1px solid rgba(0,0,0,0.13);background:#fff;
-  padding:0 8px;font:12.5px -apple-system,"PingFang SC";color:var(--text);
-  box-shadow: inset 0 1px 1px rgba(0,0,0,0.03);
-  transition: border-color 90ms ease, box-shadow 90ms ease;
-}
-.field:focus{
-  outline:none;border-color:var(--accent);
-  box-shadow: 0 0 0 3px rgba(0,122,255,0.18);
-}
-.field::placeholder{color:var(--text-3);}
-
-/* 步进器 */
-.stepper{
-  display:inline-flex;align-items:center;height:26px;border-radius:var(--r-ctrl);
-  border:1px solid rgba(0,0,0,0.13);background:#fff;overflow:hidden;
-}
-.stepper b{
-  width:22px;height:100%;display:grid;place-items:center;
-  color:var(--text-2);font-weight:400;font-size:12px;cursor:default;
-  background:rgba(120,120,128,0.07);
-}
-.stepper b:active{background:rgba(120,120,128,0.16);}
-.stepper span{
-  width:44px;text-align:center;font-size:12.5px;
-  font-variant-numeric:tabular-nums;
-}
-
-/* 分段控件 */
-.seg{
-  display:inline-flex;padding:1px;border-radius:var(--r-ctrl);
-  background:rgba(120,120,128,0.11);
-}
-.seg span{
-  padding:3px 11px;border-radius:5px;font-size:12px;color:var(--text-2);cursor:default;
-  transition: background 110ms ease;
-}
-.seg span.on{
-  background:#fff;color:var(--text);font-weight:500;
-  box-shadow:0 1px 2px rgba(0,0,0,.09), 0 0 0 0.5px rgba(0,0,0,.04);
-}
-
-/* 开关：macOS 样式 34×20 */
-.switch{
-  width:34px;height:20px;border-radius:10px;flex:none;position:relative;
-  background:rgba(120,120,128,0.26);
-  transition: background 200ms cubic-bezier(.32,.72,0,1);
-}
+/* ── 控件 ── */
+.switch{width:34px;height:20px;border-radius:10px;background:rgba(120,120,128,.26);
+  position:relative;flex:none;transition:background 200ms cubic-bezier(.32,.72,0,1);}
 .switch.on{background:var(--green);}
-.switch::after{
-  content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
-  background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.22), 0 0 0 0.5px rgba(0,0,0,.05);
-  transition: left 200ms cubic-bezier(.32,.72,0,1);
-}
+.switch::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.22);
+  transition:left 200ms cubic-bezier(.32,.72,0,1);}
 .switch.on::after{left:16px;}
 
-/* 单选 */
-.radios{display:flex;gap:20px;font-size:12.5px;}
-.radios label{display:flex;align-items:center;gap:6px;}
-.radio{
-  width:14px;height:14px;border-radius:50%;flex:none;
-  border:1.5px solid rgba(0,0,0,0.20);display:inline-block;
-}
-.radio.on{border:4px solid var(--accent);}
+.seg{display:inline-flex;padding:2px;border-radius:7px;background:rgba(0,0,0,.055);}
+.seg span{padding:3px 11px;border-radius:5px;font-size:11.5px;color:var(--t2);}
+.seg span.on{background:#fff;color:var(--text);font-weight:500;
+  box-shadow:0 1px 2px rgba(0,0,0,.09);}
 
-/* 按钮：系统控件高度 26 */
-.btn{
-  height:26px;padding:0 12px;border-radius:var(--r-ctrl);
-  border:1px solid rgba(0,0,0,0.12);background:#fff;color:var(--text);
-  font:12.5px -apple-system,"PingFang SC";cursor:default;
-  box-shadow:0 0.5px 1px rgba(0,0,0,0.05);
-  transition: background 90ms ease, transform 90ms ease;
-}
-.btn:active{background:rgba(0,0,0,0.06);transform:scale(0.985);}
-.btn.primary{
-  background:var(--accent);color:#fff;border-color:transparent;font-weight:500;
-  box-shadow:0 0.5px 1px rgba(0,0,0,0.12), 0 1px 3px rgba(0,122,255,0.35);
-}
-.btn.primary:active{filter:brightness(0.93);}
+.field{height:28px;border-radius:7px;border:1px solid rgba(0,0,0,.12);background:#fff;
+  padding:0 9px;font:12.5px -apple-system,"PingFang SC";color:var(--text);flex:1;min-width:0;}
+.field::placeholder{color:var(--t3);}
 
-/* 底部操作条 */
-.action-bar{
-  display:flex;align-items:center;gap:10px;margin-top:auto;
-  padding-top:14px;border-top:1px solid var(--separator-2);
-}
-.action-hint{font-size:11px;color:var(--text-3);}
-.action-bar .btn:last-child{margin-left:auto;}
+.stepper{display:inline-flex;align-items:center;height:28px;border-radius:7px;
+  border:1px solid rgba(0,0,0,.12);background:#fff;overflow:hidden;}
+.stepper b{width:24px;height:100%;display:grid;place-items:center;
+  color:var(--t2);font-weight:400;font-size:12px;background:rgba(0,0,0,.03);}
+.stepper span{width:46px;text-align:center;font-size:12.5px;font-variant-numeric:tabular-nums;}
 
-/* ── 步骤条 ── */
-.steps{display:flex;align-items:center;gap:0;margin-bottom:14px;}
-.step{
-  font-size:11.5px;color:var(--text-3);padding:3px 9px;border-radius:5px;
-}
-.step.on{background:var(--accent-soft);color:var(--accent);font-weight:500;}
-.step-sep{width:14px;height:1px;background:var(--separator);margin:0 2px;}
+.btn{height:28px;padding:0 13px;border-radius:7px;border:1px solid rgba(0,0,0,.12);
+  background:#fff;color:var(--text);font:12.5px -apple-system,"PingFang SC";
+  box-shadow:0 .5px 1px rgba(0,0,0,.04);}
+.btn.primary{background:var(--blue);color:#fff;border-color:transparent;font-weight:500;
+  box-shadow:0 1px 4px rgba(10,132,255,.35);}
 
-/* 提示条 */
-.callout{
-  font-size:12px;color:var(--text-2);
-  background:rgba(120,120,128,0.07);border-radius:8px;
-  padding:9px 12px;margin-bottom:12px;line-height:1.5;
-}
-.callout b{color:var(--text);font-weight:600;}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:5px;
+  font-size:10.5px;font-weight:500;}
+.chip.ok{background:rgba(48,209,88,.13);color:#1B9E33;}
+.chip.live{background:rgba(10,132,255,.11);color:var(--blue);}
+.chip.wait{background:rgba(120,120,128,.11);color:var(--t2);}
 
-/* ── 选择卡 ── */
-.choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
-.choice{
-  background:var(--card);border-radius:var(--r-card);
-  border:1px solid var(--card-border);box-shadow:var(--shadow-sm);
-  padding:14px 16px;display:flex;flex-direction:column;
-  transition: box-shadow 160ms ease, transform 160ms ease;
-}
-.choice:hover{box-shadow:var(--shadow-md);transform:translateY(-1px);}
-.choice-head{display:flex;align-items:flex-start;gap:10px;}
-.choice-icon{
-  width:30px;height:30px;border-radius:8px;flex:none;display:grid;place-items:center;
-  background:var(--accent-soft);color:var(--accent);font-size:14px;
-}
-.choice h3{font-size:13px;font-weight:600;letter-spacing:-0.08px;}
-.choice p{font-size:11.5px;color:var(--text-2);margin-top:2px;line-height:1.45;}
-.choice-head .chip{margin-left:auto;}
-.choice-foot{
-  font-size:11px;color:var(--text-3);margin-top:12px;
-  padding-top:10px;border-top:1px solid var(--separator-2);line-height:1.45;
-}
-
-/* ── 降低透明度偏好 ── */
-@media (prefers-reduced-transparency: reduce){
-  .rail{background:#F2F2F2;backdrop-filter:none;-webkit-backdrop-filter:none;}
-  .hero{background:#F1F7FE;}
-}
-/* ── 提高对比度偏好 ── */
-@media (prefers-contrast: more){
-  .panel,.form-card,.choice,.hero{border-color:rgba(0,0,0,0.28);}
-  .ni.on{background:var(--accent);color:#fff;}
-  .ni.on .ic{color:#fff;}
-}
+.foot{padding:8px 26px;border-top:1px solid var(--line);font-size:10.5px;
+  color:var(--t3);display:flex;align-items:center;background:rgba(255,255,255,.5);}
+.foot .r{margin-left:auto;}
 </style>
 </head>
 <body>
 <div class="app">
-
   <aside class="rail">
     <div class="brand">
       <div class="logo">润</div>
-      <div>
-        <div class="bname">润物</div>
-        <div class="btag">Moisten</div>
-      </div>
+      <div><div class="bname">润物</div><div class="btag">Moisten</div></div>
     </div>
-    <nav class="nav">
-      <div class="ni on" data-k="dashboard"><span class="ic">◉</span>仪表盘</div>
-      <div class="ni" data-k="account"><span class="ic">⊙</span>账号</div>
-      <div class="nav-sep"></div>
-      <div class="ni" data-k="runtime"><span class="ic">⚙</span>运行</div>
-      <div class="ni" data-k="mode"><span class="ic">▣</span>学习方式</div>
-      <div class="ni" data-k="exam"><span class="ic">☑</span>考试</div>
-      <div class="ni" data-k="appearance"><span class="ic">◐</span>外观</div>
-    </nav>
-    <svg class="waves" viewBox="0 0 220 150" preserveAspectRatio="none">
-      <path d="M0,92 Q38,66 74,94 T142,90 T220,76 L220,150 L0,150 Z"
-            fill="rgba(0,122,255,0.055)"/>
-      <path d="M0,116 Q46,92 90,118 T168,112 T220,102 L220,150 L0,150 Z"
-            fill="rgba(0,122,255,0.035)"/>
-    </svg>
-    <div class="sign"><div>如水润物</div><div>向知而行</div></div>
+        <div class="grp">学习</div>
+        <div class="ni on" data-k="dashboard"><span class="ic">◪</span>仪表盘</div>
+        <div class="ni" data-k="mode"><span class="ic">▤</span>学习方式</div>
+        <div class="ni" data-k="exam"><span class="ic">☑</span>考试答题</div>
+        <div class="grp">应用</div>
+        <div class="ni" data-k="account"><span class="ic">◔</span>账号与登录</div>
+        <div class="ni" data-k="runtime"><span class="ic">⚙</span>运行与浏览器</div>
+        <div class="ni" data-k="appearance"><span class="ic">◐</span>外观</div>
   </aside>
 
   <div class="main">
-    <div class="cnt" id="page-dashboard">
+    <div class="topbar">
+      <div class="crumb">润物 <span style="opacity:.5">›</span> <b id="crumb">仪表盘</b></div>
+      <div class="right">
+        <div class="search">🔍 搜索</div>
+        <div class="ibtn">◔</div>
+      </div>
+    </div>
+      <div class="cnt" id="page-dashboard">
 
-<div class="page-head">
-  <div class="greet">专注学习 · 持续成长</div>
-  <h1>润物</h1>
-  <div class="sub">Moisten · v2.4.37</div>
-  <div class="head-tools">
-    <span class="tag">自动模式</span>
-    <span class="tag ok">准备中</span>
-    <span class="timer">00:00:00</span>
-    <button class="icon-btn" title="暂停">❚❚</button>
-    <button class="icon-btn" title="检查更新">☁</button>
-    <button class="icon-btn" title="日志">☰</button>
+<div class="ph">
+  <h1>今年学时</h1>
+  <div class="ps">曹书恒 · 2026 年度培训进度 · 上次同步 09:12</div>
+</div>
+
+<div class="stats c3">
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#0A84FF"></span>集中培训</div>
+    <div class="sv">242.25<small>学时</small></div>
+    <div class="sf">应训 90 · 已完成 269%</div>
+    <svg class="spark" width="56" height="20"><polyline points="0.0,12.2 8.0,9.8 16.0,10.6 24.0,7.1 32.0,5.9 40.0,4.3 48.0,4.7 56.0,2.0" fill="none" stroke="#0A84FF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#30B0C7"></span>网络自学</div>
+    <div class="sv">51<small>学时</small></div>
+    <div class="sf">应训 50 · 已完成 102%</div>
+    <svg class="spark" width="56" height="20"><polyline points="0.0,15.8 8.0,13.6 16.0,14.4 24.0,11.5 32.0,9.4 40.0,7.3 48.0,5.2 56.0,2.0" fill="none" stroke="#30B0C7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#FF9F0A"></span>本次已学</div>
+    <div class="sv" style="color:#98989D">—<small>学时</small></div>
+    <div class="sf">尚未开始</div>
   </div>
 </div>
 
-<!-- 当前任务：最重的视觉元素 -->
-<section class="hero">
-  <div class="hero-glow"></div>
-  <div class="hero-icon">▤</div>
-  <div class="hero-body">
-    <div class="hero-kicker">当前任务</div>
-    <div class="hero-title">正在准备学习任务…</div>
-    <div class="hero-hint">正在启动浏览器并读取课程列表</div>
+<div class="hero">
+  <div class="glow"></div>
+  <div class="ibox">📖</div>
+  <div>
+    <div class="k">当前任务</div>
+    <div class="t">正在准备学习任务…</div>
+    <div class="h">正在启动浏览器并读取课程列表</div>
   </div>
-  <div class="hero-pulse"><span></span><span></span><span></span></div>
-</section>
+  <button class="go">开始学习</button>
+</div>
 
 <div class="grid2">
-  <!-- 学时 -->
-  <section class="panel">
-    <header class="panel-head">
-      <h2>训练学时</h2>
-      <span class="panel-meta">更新于 09:12</span>
-    </header>
-    <div class="stats">
-      <div class="stat">
-        <div class="stat-label">集中培训</div>
-        <div class="stat-value">242.25<small>学时</small></div>
-        <div class="stat-foot">应训 90 · 已达标</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">网络自学</div>
-        <div class="stat-value">51<small>学时</small></div>
-        <div class="stat-foot">应训 50 · 已达标</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">本次已学</div>
-        <div class="stat-value muted">—<small>学时</small></div>
-        <div class="stat-foot">尚未开始</div>
-      </div>
+  <div class="card">
+    <div class="ch">
+      <div class="cic" style="background:rgba(10,132,255,.11);color:#0A84FF">▤</div>
+      <h2>近 7 天学习</h2>
+      <span class="m">累计 42.5 学时</span>
     </div>
-  </section>
+    <div class="chart">
+      <div class="bar" style="height:38%"></div>
+      <div class="bar" style="height:62%"></div>
+      <div class="bar hi" style="height:88%"></div>
+      <div class="bar" style="height:54%"></div>
+      <div class="bar" style="height:71%"></div>
+      <div class="bar hi" style="height:96%"></div>
+      <div class="bar" style="height:44%"></div>
+    </div>
+    <div class="chart-x">
+      <span>周三</span><span>周四</span><span>周五</span><span>周六</span>
+      <span>周日</span><span>周一</span><span>今天</span>
+    </div>
+  </div>
 
-  <!-- 目标 -->
-  <section class="panel">
-    <header class="panel-head"><h2>学习目标</h2></header>
-    <div class="goal">
-      <div class="goal-text">
-        <div class="goal-title">网络自学 50 学时</div>
-        <div class="meter"><i style="width:100%"></i></div>
-        <div class="goal-foot">按计划完成学习任务，持续提升专业能力</div>
-      </div>
-      <div class="gauge"><span>100<small>%</small></span></div>
+  <div class="card">
+    <div class="ch">
+      <div class="cic" style="background:rgba(48,176,199,.13);color:#30B0C7">◉</div>
+      <h2>总完成度</h2>
     </div>
-  </section>
+    <div class="ring-wrap">
+      <div class="ring" style="background:conic-gradient(#0A84FF 0deg 302deg, #E8E8ED 302deg 360deg)">
+        <div class="rv">84<small>%</small></div>
+      </div>
+      <div class="legend">
+        <div class="li"><span class="d" style="background:#0A84FF"></span>集中培训<span class="v">269%</span></div>
+        <div class="li"><span class="d" style="background:#30B0C7"></span>网络自学<span class="v">102%</span></div>
+        <div class="li"><span class="d" style="background:#E8E8ED"></span>待完成<span class="v">—</span></div>
+      </div>
+    </div>
+  </div>
 </div>
 
-<!-- 进度表 -->
-<section class="panel">
-  <header class="panel-head">
+<div class="card">
+  <div class="ch">
+    <div class="cic" style="background:rgba(191,90,242,.12);color:#BF5AF2">≡</div>
     <h2>学习进度</h2>
-    <span class="panel-meta">4 门课程</span>
-  </header>
-  <table class="list">
-    <thead>
-      <tr><th class="c-num">#</th><th>课程</th><th class="c-prog">进度</th>
-          <th class="c-time">预计</th><th class="c-state">状态</th></tr>
-    </thead>
-    <tbody>
-      <tr><td class="c-num dim">1</td><td>数据安全概述</td>
-        <td><div class="meter sm"><i style="width:100%"></i></div></td>
-        <td class="c-time dim">12 分钟</td><td><span class="chip done">已完成</span></td></tr>
-      <tr><td class="c-num dim">2</td><td>个人信息保护实务</td>
-        <td><div class="meter sm"><i style="width:46%"></i></div></td>
-        <td class="c-time dim">18 分钟</td><td><span class="chip live">学习中</span></td></tr>
-      <tr><td class="c-num dim">3</td><td>客户信息合规要点</td>
-        <td><div class="meter sm"><i style="width:0"></i></div></td>
-        <td class="c-time dim">—</td><td><span class="chip">等待中</span></td></tr>
-      <tr><td class="c-num dim">4</td><td>关键岗位风险防范</td>
-        <td><div class="meter sm"><i style="width:0"></i></div></td>
-        <td class="c-time dim">—</td><td><span class="chip">等待中</span></td></tr>
-    </tbody>
-  </table>
-</section>
-
+    <span class="m">4 门课程 · 1 门已完成</span>
+  </div>
+  <div class="plist">
+    <div class="pr">
+      <div class="pi" style="background:rgba(48,209,88,.15);color:#1B9E33">✓</div>
+      <div class="pn"><div class="pt">数据安全概述</div><div class="ps">已完成 · 用时 12 分钟</div></div>
+      <div class="pb"><div class="track"><i style="width:100%;background:#30D158"></i></div></div>
+      <div class="pv">100%</div>
     </div>
-    <div class="cnt" id="page-account" hidden>
-
-<div class="page-head">
-  <h1>账号</h1>
-  <div class="sub">管理登录凭据与当前会话</div>
-</div>
-
-<section class="form-card">
-  <div class="row">
-    <label>账号</label>
-    <input class="field" value="caoshuheng.zj">
-  </div>
-  <div class="row">
-    <label>密码</label>
-    <input class="field" type="password" value="password123">
-  </div>
-</section>
-
-<section class="form-card">
-  <div class="row">
-    <label>登录方式</label>
-    <div class="radios">
-      <label><span class="radio on"></span>自动登录</label>
-      <label><span class="radio"></span>手动登录</label>
+    <div class="pr">
+      <div class="pi" style="background:rgba(10,132,255,.12);color:#0A84FF">▶</div>
+      <div class="pn"><div class="pt">个人信息保护实务</div><div class="ps">学习中 · 剩余 18 分钟</div></div>
+      <div class="pb"><div class="track"><i style="width:46%;background:#0A84FF"></i></div></div>
+      <div class="pv">46%</div>
+    </div>
+    <div class="pr">
+      <div class="pi" style="background:rgba(0,0,0,.05);color:#98989D">○</div>
+      <div class="pn"><div class="pt">客户信息合规要点</div><div class="ps">等待中</div></div>
+      <div class="pb"><div class="track"><i style="width:0"></i></div></div>
+      <div class="pv">—</div>
+    </div>
+    <div class="pr">
+      <div class="pi" style="background:rgba(0,0,0,.05);color:#98989D">○</div>
+      <div class="pn"><div class="pt">关键岗位风险防范</div><div class="ps">等待中</div></div>
+      <div class="pb"><div class="track"><i style="width:0"></i></div></div>
+      <div class="pv">—</div>
     </div>
   </div>
-</section>
-
-<div class="action-bar">
-  <span class="action-hint">修改后需要重新登录才能生效</span>
-  <button class="btn primary">保存并重新登录</button>
 </div>
 
+      </div>
+      <div class="cnt" id="page-account" hidden>
+
+<div class="ph">
+  <h1>账号与登录</h1>
+  <div class="ps">当前登录：曹书恒 · 会话有效</div>
+</div>
+
+<div class="card" style="display:flex;align-items:center;gap:14px">
+  <div style="width:46px;height:46px;border-radius:50%;background:linear-gradient(160deg,#5AC8FA,#0A84FF);
+    display:grid;place-items:center;color:#fff;font-size:18px;font-weight:600">曹</div>
+  <div>
+    <div style="font-size:15px;font-weight:600">曹书恒</div>
+    <div style="font-size:11.5px;color:#6E6E73">caoshuheng.zj · 建行浙江省分行</div>
+  </div>
+  <span class="chip ok" style="margin-left:auto">● 已登录</span>
+</div>
+
+<div class="setgrid" style="margin-top:12px">
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(10,132,255,.11);color:#0A84FF">👤</div>
+    <h3>登录账号</h3>
+    <p>用于自动登录建行学习平台</p>
+    <div class="ctrl"><input class="field" value="caoshuheng.zj"></div>
+  </div>
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(255,55,95,.11);color:#FF375F">🔒</div>
+    <h3>密码</h3>
+    <p>保存在系统钥匙串中，不会明文存储</p>
+    <div class="ctrl"><input class="field" type="password" value="password1234"></div>
+  </div>
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,209,88,.13);color:#1B9E33">⚡</div>
+    <h3>自动登录</h3>
+    <p>启动学习任务时自动完成登录</p>
+    <div class="ctrl"><span class="switch on"></span><span style="font-size:12px;color:#6E6E73">已开启</span></div>
+  </div>
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(191,90,242,.12);color:#BF5AF2">🕘</div>
+    <h3>会话状态</h3>
+    <p>上次登录于今天 09:05，有效期 7 天</p>
+    <div class="ctrl"><button class="btn">重新登录</button></div>
+  </div>
+</div>
+
+      </div>
+      <div class="cnt" id="page-runtime" hidden>
+
+<div class="ph">
+  <h1>运行与浏览器</h1>
+  <div class="ps">当前 5 线程 · 系统 Chrome · 无头模式</div>
+</div>
+
+<div class="stats c4">
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#0A84FF"></span>工作线程</div>
+    <div class="sv">5</div>
+    <div class="sf">建议 3–10</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#30B0C7"></span>浏览器</div>
+    <div class="sv" style="font-size:17px;letter-spacing:-.3px;margin-top:10px">系统 Chrome</div>
+    <div class="sf">无需下载</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#30D158"></span>运行模式</div>
+    <div class="sv" style="font-size:17px;letter-spacing:-.3px;margin-top:10px">无头</div>
+    <div class="sf">后台静默运行</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#FF9F0A"></span>内存占用</div>
+    <div class="sv">412<small>MB</small></div>
+    <div class="sf">5 个页面</div>
+  </div>
+</div>
+
+<div class="setgrid">
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(10,132,255,.11);color:#0A84FF">⚙</div>
+    <h3>工作线程数</h3>
+    <p>并发学习的课程数量。线程越多越快，但占用内存也越高。</p>
+    <div class="ctrl">
+      <div class="stepper"><b>−</b><span>5</span><b>+</b></div>
+      <span style="font-size:11px;color:#98989D">建议 3–10</span>
     </div>
-    <div class="cnt" id="page-runtime" hidden>
+  </div>
 
-<div class="page-head">
-  <h1>运行</h1>
-  <div class="sub">线程、浏览器与启动方式</div>
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,176,199,.13);color:#30B0C7">🌐</div>
+    <h3>浏览器引擎</h3>
+    <p>系统 Chrome 无需下载；内置 Chromium 首次使用需下载约 200MB。</p>
+    <div class="ctrl"><div class="seg"><span class="on">系统 Chrome</span><span>内置 Chromium</span></div></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,209,88,.13);color:#1B9E33">◐</div>
+    <h3>无头模式</h3>
+    <p>在后台运行浏览器，不显示窗口。关闭后可观察自动化过程。</p>
+    <div class="ctrl"><span class="switch on"></span><span style="font-size:12px;color:#6E6E73">已开启</span></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(120,120,128,.12);color:#6E6E73">📁</div>
+    <h3>Chrome 路径</h3>
+    <p>留空则自动检测系统中安装的 Chrome。</p>
+    <div class="ctrl"><input class="field" placeholder="自动检测"><button class="btn">选择</button></div>
+  </div>
 </div>
 
-<section class="form-card">
-  <div class="row">
-    <label>工作线程</label>
-    <div class="stepper"><b>−</b><span>5</span><b>+</b></div>
-    <span class="row-note">建议 3–10 个</span>
-  </div>
-</section>
+      </div>
+      <div class="cnt" id="page-mode" hidden>
 
-<section class="form-card">
-  <div class="row">
-    <label>无头模式</label>
-    <span class="row-note wide">在后台运行浏览器，不显示窗口</span>
-    <span class="switch on"></span>
-  </div>
-  <div class="row">
-    <label>浏览器</label>
-    <div class="seg"><span class="on">系统 Chrome</span><span>内置 Chromium</span></div>
-  </div>
-  <div class="row-sub">内置 Chromium 首次使用会下载约 200MB；系统 Chrome 无需下载</div>
-  <div class="row">
-    <label>Chrome 路径</label>
-    <input class="field" placeholder="留空则自动检测">
-    <button class="btn">选择…</button>
-  </div>
-</section>
-
-<div class="action-bar">
-  <span class="action-hint"></span>
-  <button class="btn primary">保存</button>
-</div>
-
-    </div>
-    <div class="cnt" id="page-mode" hidden>
-
-<div class="page-head">
+<div class="ph">
   <h1>学习方式</h1>
-  <div class="sub">选择自动或手动，之后可随时切换</div>
+  <div class="ps">当前为自动模式 · 之后可随时切换</div>
 </div>
 
-<div class="steps">
-  <span class="step">配置</span><span class="step-sep"></span>
-  <span class="step">登录</span><span class="step-sep"></span>
-  <span class="step on">学习方式</span><span class="step-sep"></span>
-  <span class="step">目标</span>
+<div class="setgrid" style="grid-template-columns:1fr 1fr">
+  <div class="setblock" style="border:1.5px solid rgba(10,132,255,.45)">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="sbi" style="background:rgba(10,132,255,.11);color:#0A84FF;width:34px;height:34px;font-size:16px">↻</div>
+      <div><h3 style="font-size:14px">自动模式</h3></div>
+      <span class="chip live" style="margin-left:auto">当前使用</span>
+    </div>
+    <p>自动寻找专题班，按学时目标学习。程序会按你设定的目标学时，自动筛选并完成课程。</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <span class="chip ok">无需配置 URL</span>
+      <span class="chip wait">按目标学时</span>
+    </div>
+    <div class="ctrl" style="margin-top:4px">
+      <div class="track" style="flex:1"><i style="width:100%;background:#0A84FF"></i></div>
+      <span style="font-size:11px;color:#0A84FF;font-weight:500">已启用</span>
+    </div>
+  </div>
+
+  <div class="setblock">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div class="sbi" style="background:rgba(191,90,242,.12);color:#BF5AF2;width:34px;height:34px;font-size:16px">↗</div>
+      <div><h3 style="font-size:14px">手动模式</h3></div>
+    </div>
+    <p>指定专题班、训练营或课程链接，精确学习指定内容。适合补学或特定课程。</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <span class="chip wait">需指定 URL</span>
+      <span class="chip wait">精确控制</span>
+    </div>
+    <div class="ctrl" style="margin-top:4px">
+      <button class="btn" style="width:100%">切换为手动模式</button>
+    </div>
+  </div>
 </div>
 
-<div class="callout">当前为<b>自动模式</b>。两种模式互斥，切换会清空另一种模式的设置。</div>
+<div class="card" style="margin-top:12px">
+  <div class="ch"><h2>配置流程</h2></div>
+  <div style="display:flex;align-items:center;gap:0;font-size:12px">
+    <span class="chip ok">✓ 配置</span>
+    <span style="flex:1;height:1px;background:rgba(48,209,88,.3);margin:0 6px"></span>
+    <span class="chip ok">✓ 登录</span>
+    <span style="flex:1;height:1px;background:rgba(10,132,255,.35);margin:0 6px"></span>
+    <span class="chip live">3 学习方式</span>
+    <span style="flex:1;height:1px;background:rgba(0,0,0,.08);margin:0 6px"></span>
+    <span class="chip wait">4 目标</span>
+  </div>
+</div>
 
-<div class="choices">
-  <section class="choice">
-    <div class="choice-head">
-      <div class="choice-icon">↻</div>
-      <div>
-        <h3>自动模式</h3>
-        <p>自动寻找专题班，按学时目标学习</p>
       </div>
-      <span class="chip live">当前</span>
-    </div>
-    <div class="choice-foot">适合需要完成学时的日常挂机学习</div>
-  </section>
+      <div class="cnt" id="page-exam" hidden>
 
-  <section class="choice">
-    <div class="choice-head">
-      <div class="choice-icon">↗</div>
-      <div>
-        <h3>手动模式</h3>
-        <p>指定专题班、训练营或课程链接，精确学习</p>
+<div class="ph">
+  <h1>考试答题</h1>
+  <div class="ps">使用 DeepSeek 自动完成训练营随堂测试</div>
+</div>
+
+<div class="stats c4">
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#30D158"></span>自动答题</div>
+    <div class="sv" style="font-size:17px;margin-top:10px">已开启</div>
+    <div class="sf">遇考试自动作答</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#0A84FF"></span>作答模型</div>
+    <div class="sv" style="font-size:15px;letter-spacing:0;margin-top:12px">deepseek-chat</div>
+    <div class="sf">快速模式</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#FF9F0A"></span>交卷延时</div>
+    <div class="sv">10–20<small>秒</small></div>
+    <div class="sf">随机取值</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#BF5AF2"></span>历史通过率</div>
+    <div class="sv">100<small>%</small></div>
+    <div class="sf">共 12 场考试</div>
+  </div>
+</div>
+
+<div class="setgrid">
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,209,88,.13);color:#1B9E33">✓</div>
+    <h3>自动答题开关</h3>
+    <p>开启后，训练营课程页里的随堂测试会用 DeepSeek 自动作答并提交。</p>
+    <div class="ctrl"><span class="switch on"></span><span style="font-size:12px;color:#6E6E73">已开启</span></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(10,132,255,.11);color:#0A84FF">🔑</div>
+    <h3>DeepSeek API Key</h3>
+    <p>在 DeepSeek 开放平台申请。仅保存在本地。</p>
+    <div class="ctrl"><input class="field" type="password" value="sk-abcd1234"><button class="btn">测试</button></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(191,90,242,.12);color:#BF5AF2">◈</div>
+    <h3>作答模型</h3>
+    <p>chat 更快更省；reasoner 准确率更高但更慢。</p>
+    <div class="ctrl"><div class="seg"><span class="on">chat</span><span>reasoner</span></div></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(255,159,10,.14);color:#C77C00">⏱</div>
+    <h3>交卷延时</h3>
+    <p>每题耗时在区间内随机取，交卷前等待「题量 × 每题耗时」。</p>
+    <div class="ctrl">
+      <div class="stepper"><b>−</b><span>10</span><b>+</b></div>
+      <span style="font-size:11px;color:#98989D">至</span>
+      <div class="stepper"><b>−</b><span>20</span><b>+</b></div>
+    </div>
+  </div>
+</div>
+
       </div>
-    </div>
-    <div class="choice-foot">适合学习特定课程、补学指定内容</div>
-  </section>
-</div>
+      <div class="cnt" id="page-appearance" hidden>
 
-    </div>
-    <div class="cnt" id="page-exam" hidden>
-
-<div class="page-head">
-  <h1>考试</h1>
-  <div class="sub">训练营随堂测试的自动答题</div>
-</div>
-
-<section class="form-card">
-  <div class="row">
-    <label>自动答题</label>
-    <span class="row-note wide">开启后用 DeepSeek 自动作答并提交</span>
-    <span class="switch on"></span>
-  </div>
-  <div class="row">
-    <label>API Key</label>
-    <input class="field" type="password" value="sk-1234567890abcdef">
-    <button class="btn">测试</button>
-  </div>
-  <div class="row">
-    <label>模型</label>
-    <div class="seg"><span class="on">deepseek-chat</span><span>deepseek-reasoner</span></div>
-  </div>
-</section>
-
-<section class="form-card">
-  <div class="row">
-    <label>交卷延时</label>
-    <div class="stepper"><b>−</b><span>10</span><b>+</b></div>
-    <span class="row-tilde">至</span>
-    <div class="stepper"><b>−</b><span>20</span><b>+</b></div>
-    <span class="row-note">秒 / 题</span>
-  </div>
-  <div class="row-sub">每题耗时在上限内随机取值，交卷前等待「题量 × 每题耗时」，避免提交过快被判定异常</div>
-</section>
-
-<div class="action-bar">
-  <span class="action-hint"></span>
-  <button class="btn primary">保存</button>
-</div>
-
-    </div>
-    <div class="cnt" id="page-appearance" hidden>
-
-<div class="page-head">
+<div class="ph">
   <h1>外观</h1>
-  <div class="sub">主题与界面显示</div>
+  <div class="ps">主题、显示与软件更新</div>
 </div>
 
-<section class="form-card">
-  <div class="row">
-    <label>主题</label>
-    <div class="seg"><span class="on">跟随系统</span><span>浅色</span><span>深色</span></div>
+<div class="stats c3">
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#0A84FF"></span>当前主题</div>
+    <div class="sv" style="font-size:17px;margin-top:10px">跟随系统</div>
+    <div class="sf">当前为浅色</div>
   </div>
-</section>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#30D158"></span>应用版本</div>
+    <div class="sv" style="font-size:22px;margin-top:8px">2.4.38</div>
+    <div class="sf">已是最新版本</div>
+  </div>
+  <div class="stat">
+    <div class="sh"><span class="d" style="background:#BF5AF2"></span>引擎状态</div>
+    <div class="sv" style="font-size:17px;margin-top:10px">已就绪</div>
+    <div class="sf">Python 3.9 · playwright</div>
+  </div>
+</div>
 
-<section class="form-card">
-  <div class="row">
-    <label>侧栏水波</label>
-    <span class="row-note wide">在侧栏底部显示装饰性水波纹</span>
-    <span class="switch on"></span>
+<div class="setgrid">
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(10,132,255,.11);color:#0A84FF">◐</div>
+    <h3>主题</h3>
+    <p>选择界面配色，或跟随系统设置自动切换。</p>
+    <div class="ctrl"><div class="seg"><span class="on">跟随系统</span><span>浅色</span><span>深色</span></div></div>
   </div>
-  <div class="row">
-    <label>界面缩放</label>
-    <div class="seg"><span>90%</span><span class="on">100%</span><span>110%</span></div>
-  </div>
-</section>
 
-<section class="form-card">
-  <div class="row">
-    <label>当前版本</label>
-    <span class="row-value">2.4.37</span>
-    <button class="btn">检查更新</button>
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,176,199,.13);color:#30B0C7">🌊</div>
+    <h3>侧栏装饰</h3>
+    <p>在侧栏底部显示水波纹与品牌签名。</p>
+    <div class="ctrl"><span class="switch on"></span><span style="font-size:12px;color:#6E6E73">已开启</span></div>
   </div>
-</section>
 
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(255,159,10,.14);color:#C77C00">⤢</div>
+    <h3>界面缩放</h3>
+    <p>调整整体界面尺寸，适合高分辨率屏幕。</p>
+    <div class="ctrl"><div class="seg"><span>90%</span><span class="on">100%</span><span>110%</span></div></div>
+  </div>
+
+  <div class="setblock">
+    <div class="sbi" style="background:rgba(48,209,88,.13);color:#1B9E33">↓</div>
+    <h3>软件更新</h3>
+    <p>当前已是 2.4.38，启动时会自动检查新版本。</p>
+    <div class="ctrl"><button class="btn">检查更新</button></div>
+  </div>
+</div>
+
+      </div>
+    <div class="foot">
+      <span>润物 Moisten v2.4.38 · 学而不止 · 润物无声</span>
+      <span class="r">今天也在进步 ♡</span>
     </div>
   </div>
 </div>
-
 <script>
+var crumbs = {"dashboard": "仪表盘", "account": "账号与登录", "runtime": "运行与浏览器", "mode": "学习方式", "exam": "考试答题", "appearance": "外观"};
 document.querySelectorAll('.ni').forEach(function (el) {
   el.addEventListener('click', function () {
     document.querySelectorAll('.ni').forEach(function (n) { n.classList.remove('on'); });
     el.classList.add('on');
     document.querySelectorAll('.cnt').forEach(function (c) { c.hidden = true; });
     document.getElementById('page-' + el.dataset.k).hidden = false;
+    document.getElementById('crumb').textContent = crumbs[el.dataset.k];
   });
 });
 </script>

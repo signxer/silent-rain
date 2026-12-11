@@ -1,81 +1,105 @@
-# 原生界面设计原型（方案 B · 苹果化）
+# 原生界面设计原型（方案 C · 数据看板）
 
-SwiftUI 版界面的视觉基准。**由 `build_prototype.py` 生成，不要直接改 `prototype.html`**。
+SwiftUI 版界面的视觉基准。**由 `design_v3.py` 生成**：
 
 ```bash
-python3 native/Design/build_prototype.py   # 重新生成
-open native/Design/prototype.html          # 浏览器预览（点侧栏切换）
+python3 native/Design/design_v3.py   # 生成 prototype_v3.html
+cp native/Design/prototype_v3.html native/Design/prototype.html
+open native/Design/prototype.html
 ```
 
-## 两个方案
+## 演进过程
 
-| | A 忠实复刻 | **B 苹果化（当前）** |
+| 方案 | 做法 | 结果 |
 |---|---|---|
-| 侧栏 | 浅蓝渐变 + 明显水波纹 | macOS sidebar 材质（毛玻璃） |
-| 内容区 | 淡蓝页底 + 白卡浮起 | 系统白底 + 分组表单 |
-| 主色 | 品牌蓝 `#2B83F6` | 系统强调色 `#007AFF` |
-| 按钮 | 青色圆角块 | 系统控件（`.borderedProminent`） |
-| 圆角 | 18–20px | 系统规范（卡片 10 / 控件 6） |
-| 图标 | emoji | 几何符号（近似 SF Symbols） |
+| ~~A 复刻~~ | 逐像素对照 Python/Qt 版 | 忠实但无提升 |
+| ~~B 苹果化~~ | 用原生控件 + 系统材质 | **仍像设置面板** |
+| **C 数据看板（当前）** | 指标卡 + 图表 + 图标块 | 有主视觉、有层次 |
 
-用户选定 **B**。品牌元素保留但克制：水波纹降为背景纹理，签名缩小。
+用户评价 B：「都用原生控件，恐怕达不到优秀设计的评价」——这条批评是对的。
+原生控件本身不是设计，**信息架构和视觉层次才是**。
 
-## 材质与层级（核心）
+## 方案 C 的核心变化
 
-按 apple-design 规范，**材质重量编码层级**：
+### 1. 每页都有主视觉
 
-| 层 | 材质 | 透明度 |
-|---|---|---|
-| 侧栏（结构层） | `rgba(246,246,246,0.82)` + `blur(24px) saturate(180%)` | 重 |
-| 内容区 | 纯白 `#FFFFFF` | 不透明 |
-| Hero（唯一彩色材质） | 淡蓝渐变 + 细边框 | 轻 |
+| 页面 | 主视觉 |
+|---|---|
+| 仪表盘 | 指标卡（带 sparkline）+ 7 日柱状图 + 完成度环形 + 课程进度列表 |
+| 运行与浏览器 | 4 个状态指标卡（线程/浏览器/模式/内存）+ 图标设置块 |
+| 考试答题 | 4 个指标卡（开关/模型/延时/通过率）+ 图标设置块 |
+| 账号 | 用户头像卡 + 图标设置块 |
+| 外观 | 3 个指标卡 + 图标设置块 |
+| 学习方式 | 两张对比卡（含标签与进度）+ 配置流程条 |
 
-> 规则：**绝不把浅色半透明叠在另一层半透明上** —— 可读性会崩塌。
+### 2. 设置项不再是表单行
 
-## 排版（size-specific tracking）
+旧做法（B）：`标签 | 控件` 堆成行 → 像系统设置
+新做法（C）：**图标 + 标题 + 一句说明 + 控件** 的独立卡片块
 
-| 元素 | 字号 | 字距 | 行高 |
-|---|---|---|---|
-| 页面标题 | 26px | **-0.55px**（负，随字号增大收紧） | 1.18 |
-| Hero 标题 | 16px | -0.22px | 1.45 |
-| 正文 | 13px | ≈0 | 1.45 |
-| 说明文字 | 11px | 0 | 1.5 |
+```
+┌─────────────────────┐
+│ [⚙]                 │
+│ 工作线程数           │  ← 标题
+│ 并发学习的课程数量…   │  ← 说明
+│ [− 5 +]  建议 3–10  │  ← 控件
+└─────────────────────┘
+```
 
-数字一律 `font-variant-numeric: tabular-nums`，避免跳动。
+### 3. 视觉语言
 
-## 系统性
+| 元素 | 规格 |
+|---|---|
+| 卡片圆角 | 14px |
+| 卡片阴影 | `0 1px 2px / 0 4px 14px -6px`（两层，接近真实） |
+| 大数字 | 30px / 700 / `-1px` 字距 / tabular-nums |
+| 指标卡色点 | 6 种语义色（蓝/青/绿/橙/紫/粉） |
+| sparkline | 56×20 SVG 折线，圆头 |
+| 柱状图 | 圆角 4px，当前日高亮 |
+| 环形 | conic-gradient + 白底挖空 |
 
-- **开关**：34×20，`cubic-bezier(.32,.72,0,1)` 200ms（macOS 标准缓动）
-- **按下反馈**：`:active` 立即响应（不等抬起）
-- **焦点环**：`0 0 0 3px rgba(0,122,255,.18)`
-- **无障碍**：支持 `prefers-reduced-motion`（脉冲点停止）、`prefers-reduced-transparency`（材质转实色）、`prefers-contrast: more`（加强边框）
+### 4. 导航结构
+
+侧栏分两组，带小标题：
+
+```
+学习
+  仪表盘
+  学习方式
+  考试答题
+应用
+  账号与登录
+  运行与浏览器
+  外观
+```
+
+顶栏有面包屑（润物 › 页面名）+ 搜索框。
 
 ## 页面
 
 | 页面 | 关键元素 |
 |---|---|
-| 仪表盘 | Hero 当前任务（含呼吸指示点）、学时三栏、目标环形、加载条表格 |
-| 账号 | 凭据表单 + 登录方式单选 |
-| 运行 | 线程步进器、无头开关、浏览器分段控件、路径选择 |
-| 学习方式 | 步骤条、提示条、两张并排选择卡（hover 浮起） |
-| 考试 | DeepSeek 开关、Key、模型分段、交卷延时区间 |
-| 外观 | 主题分段、显示开关、版本与更新 |
-
-## 保留的品牌细节
-
-- 侧栏底部**水波纹**（`rgba(0,122,255,.055)`，作为背景纹理而非视觉主体）
-- **「如水润物 / 向知而行」** 斜体签名
-- **不画红绿灯** —— 真实窗口由系统绘制
+| 仪表盘 | 学时三指标（含迷你折线）、Hero 当前任务、7 日柱状图、完成度环形+图例、课程进度列表 |
+| 学习方式 | 自动/手动对比卡（当前项高亮）、配置流程条 |
+| 考试答题 | 4 指标卡、自动答题开关、API Key、模型分段、交卷延时 |
+| 账号与登录 | 用户头像卡、账号/密码/自动登录/会话 四块 |
+| 运行与浏览器 | 4 指标卡、线程/引擎/无头/路径 四块 |
+| 外观 | 3 指标卡、主题/装饰/缩放/更新 四块 |
 
 ## 映射到 SwiftUI
 
 | 原型 | SwiftUI |
 |---|---|
-| 侧栏材质 | `.background(.regularMaterial)` 或 `NSVisualEffectView` |
-| 面板 | `RoundedRectangle(cornerRadius: 10).fill(.background)` + `.shadow` |
-| 分组表单 | `Form { Section {} }.formStyle(.grouped)` |
-| 环形 | `Circle().trim(from:to:).stroke(style: StrokeStyle(lineWidth:6))` |
-| 开关 | `Toggle(...).toggleStyle(.switch)` |
-| 分段 | `Picker(...).pickerStyle(.segmented)` |
-| 呼吸点 | `.opacity` + `Animation.spring(duration: 1.4).repeatForever()` |
-| 水波纹 | `Path` + `.fill(Color.accentColor.opacity(0.055))` |
+| `.stat` 指标卡 | `VStack` + `.background(.background)` + `.shadow(color:radius:y:)` |
+| sparkline | `Path` + `.stroke(style: StrokeStyle(lineCap: .round))` |
+| 柱状图 | `HStack` of `RoundedRectangle`，高度按比例 |
+| 环形 | `Circle().trim(from:to:).stroke()` |
+| 设置块 | `VStack(alignment: .leading)` + 图标方块 + 说明 + 控件 |
+| 侧栏 | `NSVisualEffectView(.sidebar)` + 自定义行 |
+| 面包屑 | 顶栏 `HStack` |
+
+## 保留的品牌细节
+
+- 侧栏 logo（渐变圆角方块 + 「润」）
+- 页脚「学而不止 · 润物无声」
+- 侧栏水波纹（可选开关，默认开启）
