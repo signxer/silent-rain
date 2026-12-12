@@ -690,52 +690,50 @@ class CourseQueueTests(unittest.TestCase):
 
 
 class UpdateLaunchTests(unittest.TestCase):
-    def test_windows_update_launch_uses_saved_download_path(self):
-        import gui
+    def _archive(self, extra=None):
+        import hashlib, tempfile, zipfile
+        from pathlib import Path
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        (root / "_internal").mkdir()
+        (root / "Moisten.exe").write_bytes(b"MZold")
+        archive = root / "package.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Moisten/Moisten.exe", b"MZnew")
+            z.writestr("Moisten/_internal/VERSION", "2.6.0")
+            if extra:
+                z.writestr(extra, b"untrusted")
+        return archive, root / "Moisten.exe", "2.6.0", hashlib.sha256(archive.read_bytes()).hexdigest()
 
-        window = type("Window", (), {})()
-        window._update_download_path = "C:/Moisten/Moisten.new.exe"
-        window._update_in_progress = True
-        with (patch("gui.platform.system", return_value="Windows"),
-              patch("gui.sys.executable", "C:/Moisten/Moisten.exe"),
-              patch("gui.os.path.isfile", return_value=True),
-              patch("subprocess.Popen") as popen,
-              patch("gui.InfoBar.success"),
-              patch("gui.QTimer.singleShot"),
-              patch("gui.QApplication.instance", return_value=SimpleNamespace(quit=lambda: None))):
-            gui.MainWindow._launch_update_process(window)
-        self.assertEqual(popen.call_args.args[0], [
-            "C:/Moisten/Moisten.new.exe", "--post-update-old", "C:/Moisten/Moisten.exe"])
+    def test_stage_whole_directory_without_touching_running_app(self):
+        from windows_update import stage_update
+        from pathlib import Path
+        args = self._archive()
+        exe = Path(stage_update(*args))
+        self.assertEqual(exe.read_bytes(), b"MZnew")
+        self.assertEqual((exe.parent / "_internal/VERSION").read_text(), "2.6.0")
+        self.assertEqual(args[1].read_bytes(), b"MZold")
 
-    def test_post_update_replaces_unversioned_old_exe(self):
-        import gui
+    def test_reject_corrupt_and_wrong_version(self):
+        from windows_update import stage_update
+        archive, exe, version, digest = self._archive()
+        for v, sha in [(version, "0"*64), ("3.0.0", digest)]:
+            with self.assertRaises(ValueError):
+                stage_update(archive, exe, v, sha)
+        self.assertFalse(list(exe.parent.glob(".moisten-update-*")))
 
-        old_path = os.path.join(tempfile.gettempdir(), "Moisten.exe")
-        new_path = os.path.join(tempfile.gettempdir(), "Moisten.new.exe")
-        with (patch("gui.sys.argv", [new_path, "--post-update-old", old_path]),
-              patch("gui.sys.executable", new_path),
-              patch("gui.os.path.exists", return_value=True),
-              patch("gui.os.remove") as remove,
-              patch("gui.os.replace") as replace):
-            gui._handle_self_update()
-        remove.assert_called_once_with(os.path.abspath(old_path))
-        replace.assert_called_once_with(os.path.abspath(new_path), os.path.abspath(old_path))
+    def test_reject_traversal_and_unrelated_files(self):
+        from windows_update import stage_update
+        for extra in ("Moisten/_internal/../../evil", "Moisten/config.ini", "Moisten/_internal/C:evil"):
+            with self.assertRaises(ValueError):
+                stage_update(*self._archive(extra))
 
-    def test_post_update_renames_versioned_exe(self):
-        import gui
-
-        old_path = os.path.join(tempfile.gettempdir(), "Moisten-2.2.6-Windows.exe")
-        new_path = os.path.join(tempfile.gettempdir(), "Moisten.new.exe")
-        target = os.path.join(tempfile.gettempdir(), "Moisten-2.2.7-Windows.exe")
-        with (patch("gui.CURRENT_VERSION", "2.2.7"),
-              patch("gui.sys.argv", [new_path, "--post-update-old", old_path]),
-              patch("gui.sys.executable", new_path),
-              patch("gui.os.path.exists", return_value=True),
-              patch("gui.os.remove") as remove,
-              patch("gui.os.replace") as replace):
-            gui._handle_self_update()
-        remove.assert_called_once_with(os.path.abspath(old_path))
-        replace.assert_called_once_with(os.path.abspath(new_path), os.path.abspath(target))
+    def test_launcher_rejects_unstaged_exe(self):
+        from windows_update import schedule_update
+        archive, exe, *_ = self._archive()
+        with self.assertRaises(ValueError):
+            schedule_update(exe, archive)
 
 
 class ProgressStyleTests(unittest.TestCase):

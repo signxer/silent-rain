@@ -12,6 +12,7 @@ from qfluentwidgets import (ComboBox, FluentIcon as FIF, LineEdit, PlainTextEdit
 
 class LogDock(QFrame):
     closeRequested = Signal()
+    expansionChanged = Signal()
     levels = ("信息", "成功", "警告", "错误")
     colors = (("#196BCC", "#007D75", "#A46200", "#B93745"),
               ("#7ABFFF", "#59E6D3", "#FFC070", "#FF8793"))
@@ -57,12 +58,22 @@ class LogDock(QFrame):
         self.follow.setCheckable(True)
         self.follow.setChecked(True)
         button(FIF.COPY, "复制筛选结果", self._copy)
+        self.expand = button(FIF.FULL_SCREEN, "展开日志面板", self._resize)
+        self.expand.setCheckable(True)
         button(FIF.CLOSE, "收起日志", lambda: self.closeRequested.emit())
         self.view = PlainTextEdit()
         self.view.setReadOnly(True)
         self.view.setPlaceholderText("等待运行日志")
         self.view.setStyleSheet("QPlainTextEdit { background: transparent; border: none; font-size: 13px; }")
         layout.addWidget(self.view, 1)
+
+    @property
+    def expanded(self):
+        return self.expand.isChecked()
+
+    def _resize(self):
+        self.expand.setToolTip("恢复高度" if self.expanded else "展开日志面板")
+        self.expansionChanged.emit()
 
     def add(self, msg, style):
         words = str(style).lower().split()

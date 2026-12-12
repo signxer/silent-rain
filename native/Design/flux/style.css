@@ -169,5 +169,4 @@ body:has(dialog[open]) .bars i,body:has(dialog[open]) .track i:after{animation-p
 #logs strong{border-left:1px solid var(--edge);padding:7px 13px;margin-left:12px;font-size:11px;font-weight:500}
 @media(max-width:940px){#logs{margin-inline:16px}}
 .tile{position:relative;display:inline-flex;align-items:center;justify-content:center}
-.night .tile:before,.reverse .tile:before{content:"";position:absolute;inset:10%;border-radius:25%;background:linear-gradient(145deg,#20436a,#050f24);border:1px solid #ffffff30}
-.night .tile img,.reverse .tile img{clip-path:polygon(27% 33%,29% 30.5%,37% 31.6%,45% 35%,51.3% 40.3%,55% 36%,62% 32.6%,72.5% 30%,73% 32%,73% 59%,70% 62%,61% 64.5%,55% 67%,51% 69.6%,48% 66.5%,42% 64%,30% 61%,27% 58%)}
+.night .tile img{content:url(assets/icon-dark.png)}

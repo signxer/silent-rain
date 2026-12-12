@@ -135,7 +135,7 @@ class UpdateFeedTests(unittest.TestCase):
     def test_candidates_are_cache_busted_and_keep_priority_order(self):
         candidates = gui._releases_json_candidates()
         self.assertTrue(gui.RELEASES_JSON_URL in candidates[-1])
-        self.assertEqual(len(candidates), 3)          # 两个加速节点 + 直连
+        self.assertEqual(len(candidates), 2)          # Pages + raw
         for url in candidates:
             self.assertIn("t=", url)                  # 带时间戳绕过缓存
 
@@ -571,16 +571,15 @@ class MacOSAppIdentityTests(unittest.TestCase):
     def test_ci_signs_app_and_sets_plist_keys(self):
         import os
         wf = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          ".github", "workflows", "build.yml")
+                          ".github", "workflows", "build-native.yml")
         with open(wf, encoding="utf-8") as f:
             text = f.read()
         # ad-hoc 深签名：修复"禁止修改"提示与资源未封装
         self.assertIn("codesign --force --deep --sign -", text)
-        # 关键 plist 键：高分辨率、分类、显示名（现用 PlistBuddy 写入）
         self.assertIn("NSHighResolutionCapable", text)
         self.assertIn("LSApplicationCategoryType", text)
-        self.assertIn("CFBundleDisplayName", text)
-        self.assertIn("PlistBuddy", text)
+        self.assertIn("com.moisten.native", text)
+        self.assertIn("codesign --verify --deep --strict", text)
 
 
 class DownloadCurlFallbackTests(unittest.TestCase):
@@ -757,7 +756,7 @@ class MacOSZipUpdateTests(unittest.TestCase):
 
     def test_ci_builds_zip(self):
         path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
+            os.path.abspath(__file__))), ".github", "workflows", "build-native.yml")
         with open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("macOS.zip", text)
@@ -778,22 +777,23 @@ class ReleasePipelineTests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             return f.read()
 
+    def _native(self):
+        from pathlib import Path
+        return (Path(__file__).resolve().parents[1] / ".github/workflows/build-native.yml").read_text(encoding="utf-8")
+
     def test_upload_artifact_includes_zip(self):
-        text = self._wf()
-        # macos artifact 的 path 必须同时含 pkg 与 zip
-        idx = text.find("name: macos")
-        self.assertGreater(idx, -1)
-        seg = text[idx:idx + 400]
-        self.assertIn("dist/*.pkg", seg)
-        self.assertIn("dist/*.zip", seg,
-                      "macos artifact 必须包含 .zip，否则免密更新拿不到包")
+        artifact = self._native().split("name: native-macos", 1)[1].split("retention-days", 1)[0]
+        self.assertIn("dist/*.dmg", artifact)
+        self.assertIn("dist/*.zip", artifact)
+        self.assertNotIn(".pkg", artifact)
+        self.assertIn("MOISTEN_UPGRADE_ARCHIVE", self._native())
 
     def test_releases_json_skips_zero_size_zip(self):
         text = self._wf()
         self.assertIn("packaging/release_manifest.py", text)
 
     def test_zip_built_with_ditto(self):
-        text = self._wf()
+        text = self._native()
         self.assertIn("ditto -c -k", text)
 
     def test_release_uploads_all_artifacts(self):
@@ -843,98 +843,6 @@ class ReleaseScriptHygieneTests(unittest.TestCase):
         self.assertNotIn("contents/index.html", text)
 
 
-class PkgRelocateTests(unittest.TestCase):
-    """pkg 不得含 <relocate> 段 —— 否则覆盖安装可能被 installer 跳过。
-
-    实测：装 2.4.34/2.4.35 时 pkgutil 显示已装，但 /Applications 里仍是旧
-    文件。根因是 pkgbuild --root 写入的
-        <relocate><bundle id="Moisten"/></relocate>
-    让 installer 在目标已存在同 id bundle 时跳过写入。
-    """
-
-    def _wf(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-
-    def test_pkgbuild_uses_component_not_root(self):
-        text = self._wf()
-        self.assertIn("--component Moisten.app", text,
-                      "必须用 --component（--root 会产生 relocate 段）")
-        self.assertIn("--install-location /Applications", text)
-
-    def test_no_pkgroot_usage(self):
-        text = self._wf()
-        self.assertNotIn("--root pkgroot", text)
-
-    def test_ci_warns_but_does_not_fail_on_relocate(self):
-        """relocate 段只告警不阻断 —— 阻断曾让构建直接失败。"""
-        text = self._wf()
-        self.assertIn("<relocate>", text)
-        self.assertIn("::warning::pkg 含 relocate", text)
-        self.assertNotIn("::error::pkg 含 relocate", text)
-
-    def test_ci_verifies_payload_has_executable(self):
-        text = self._wf()
-        self.assertIn("Contents/MacOS/Moisten", text)
-
-    def test_preinstall_never_deletes_app(self):
-        """preinstall 绝不能删除 .app —— 一旦安装失败应用就没了。"""
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
-        with open(path, encoding="utf-8") as f:
-            lines = f.readlines()
-        code = [ln for ln in lines if not ln.strip().startswith("#")]
-        joined = "".join(code)
-        self.assertNotIn("rm -rf", joined,
-                         "preinstall 里不得 rm -rf（安装失败会导致应用消失）")
-
-
-class PackageInfoCleanupTests(unittest.TestCase):
-    """「装了新版仍显示旧版」的根因与修复。
-
-    证据链（v2.4.34 实测）：
-      pkgutil --pkg-info  → version: 2.4.34（安装记录成功）
-      Info.plist          → 2.4.28（文件没替换）
-      PackageInfo 里有 23 个 <bundle id="..."/> 与 1 个 <relocate>
-    installer 见到目标机已有同 id 的 bundle，就判定"已安装"而跳过写入。
-
-    修复方式：改用 `pkgbuild --component`（不产生 relocate 段），
-    而不是 `--root` + 事后清理（后者更脆弱）。
-    """
-
-    def _wf(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-
-    def test_uses_component_not_root(self):
-        text = self._wf()
-        self.assertIn("pkgbuild", text)
-        self.assertIn("--component Moisten.app", text,
-                      "必须用 --component 打包（--root 会产生 relocate 段）")
-        self.assertNotIn("--root pkgroot", text,
-                         "不应再使用 --root（会写入 bundle 判定段）")
-
-    def test_ci_verifies_no_relocate(self):
-        """CI 必须回读校验 pkg 无 relocate 段，防止回归。"""
-        text = self._wf()
-        self.assertIn("relocate", text)
-        self.assertIn("xar -xf", text)
-        self.assertIn("pkg 校验通过", text)
-
-    def test_preinstall_never_deletes_app(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "packaging", "macos", "preinstall")
-        with open(path, encoding="utf-8") as f:
-            lines = f.readlines()
-        code = "".join(ln for ln in lines if not ln.strip().startswith("#"))
-        self.assertNotIn("rm -rf", code,
-                         "preinstall 不得删除 .app（安装失败会让应用消失）")
-
-
 class MacOSDmgPackagingTests(unittest.TestCase):
     """DMG 是主分发方式（拖拽安装），自动更新仍用 zip。
 
@@ -948,8 +856,8 @@ class MacOSDmgPackagingTests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             return f.read()
 
-    def test_both_channels_use_verified_layout(self):
-        self.assertIn("dmg_assets/installer.py Moisten.app", self._wf())
+    def test_native_only_uses_verified_layout(self):
+        self.assertNotIn("build-macos:", self._wf())
         self.assertIn("uses: ./.github/workflows/build-native.yml", self._wf())
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
@@ -957,12 +865,12 @@ class MacOSDmgPackagingTests(unittest.TestCase):
                       (root / "native/Engine/package_dmg.sh").read_text(encoding="utf-8"))
 
     def test_dmg_in_artifacts_and_manifest(self):
-        text = self._wf()
-        self.assertIn("dist/*.dmg", text)
         from pathlib import Path
-        manifest = (Path(__file__).resolve().parents[1] / "packaging/release_manifest.py").read_text()
-        self.assertIn("macOS-dmg", manifest)
+        manifest = (Path(__file__).resolve().parents[1] / "packaging/release_manifest.py").read_text(encoding="utf-8")
+        self.assertIn("Windows-zip", manifest)
         self.assertIn("native-macOS-dmg", manifest)
+        self.assertNotIn('"macOS-dmg"', manifest)
+        self.assertNotIn(".pkg", manifest)
 
     def test_finder_geometry_matches_both_representations(self):
         from dmg_assets.installer import WINDOW, ICON_SIZE, POSITIONS

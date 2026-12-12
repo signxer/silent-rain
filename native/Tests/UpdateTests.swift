@@ -1,0 +1,94 @@
+import XCTest
+@testable import MoistenNative
+
+final class UpdateTests: XCTestCase {
+    func testDigestAndLength() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("abc".utf8).write(to: file)
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        XCTAssertNoThrow(try UpdateInstaller.verifyArchive(file, digest: sha, size: 3))
+        XCTAssertThrowsError(try UpdateInstaller.verifyArchive(file, digest: sha, size: 4))
+        XCTAssertThrowsError(try UpdateInstaller.verifyArchive(file, digest: "wrong", size: 3))
+    }
+
+    func testPackagedUpgradeAndRollback() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["MOISTEN_UPGRADE_ARCHIVE"],
+              let version = environment["MOISTEN_UPGRADE_VERSION"] else {
+            throw XCTSkip("Run with the packaged native ZIP in the release pipeline")
+        }
+        let zip = URL(fileURLWithPath: path)
+        let fm = FileManager.default
+        let workspace = fm.temporaryDirectory.appendingPathComponent("模拟 安装 " + UUID().uuidString)
+        defer { try? fm.removeItem(at: workspace) }
+        let installed = workspace.appendingPathComponent("Moisten.app")
+        let marker = installed.appendingPathComponent("original")
+        try fm.createDirectory(at: installed, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: marker)
+        XCTAssertTrue(UpdateInstaller.isWritableInstallation(installed))
+        XCTAssertThrowsError(try UpdateInstaller.replaceApp(at: installed, with: zip,
+            expectedVersion: "999.99.99", relaunch: { _ in XCTFail("wrong version launched") }))
+        XCTAssertTrue(fm.fileExists(atPath: marker.path))
+        var attempted = false
+        XCTAssertThrowsError(try UpdateInstaller.replaceApp(at: installed, with: zip,
+            expectedVersion: version, relaunch: { app in
+                attempted = true
+                XCTAssertFalse(fm.fileExists(atPath: marker.path))
+                throw CocoaError(.fileWriteUnknown)
+            }))
+        XCTAssertTrue(attempted)
+        XCTAssertTrue(fm.fileExists(atPath: marker.path))
+        try UpdateInstaller.replaceApp(at: installed, with: zip, expectedVersion: version) { app in
+            XCTAssertEqual(app.path, installed.path)
+            XCTAssertTrue(fm.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/MoistenNative").path))
+        }
+        XCTAssertFalse(fm.fileExists(atPath: marker.path))
+    }
+}
+
+extension UpdateTests {
+    func testSelectHighestCompleteStableRelease() throws {
+        func asset(_ version: String, prerelease: Bool = false, name: String = "native-macOS.zip") -> [String: Any] {
+            ["tag_name": "v" + version, "prerelease": prerelease, "assets": [[
+                "name": "Moisten-\(version)-" + name, "size": 42,
+                "digest": "sha256:" + String(repeating: "d", count: 64)
+            ]]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            asset("2.9.0"), asset("2.10.0"), asset("3.1.0", prerelease: true),
+            asset("3.2.0", name: "macOS.zip"), asset("3.3.0", name: "native-macOS.dmg")
+        ])
+        let result = try XCTUnwrap(NativeRelease.parse(data, current: "2.9.0"))
+        XCTAssertTrue(result.needsUpdate)
+        XCTAssertEqual(result.latest, "2.10.0")
+        XCTAssertEqual(result.size, 42)
+        XCTAssertEqual(result.digest, String(repeating: "d", count: 64))
+        XCTAssertEqual(try NativeRelease.parse(data, current: "2.10.0")?.needsUpdate, false)
+    }
+
+    func testManifestAndNetworkDiagnostic() throws {
+        let url = URL(string: NativeRelease.feeds[0])!
+        let message = NativeRelease.diagnostic(URLError(.cannotConnectToHost), response: nil, url: url)
+        XCTAssertTrue(message.contains("signxer.github.io"))
+        XCTAssertTrue(message.contains("-1004"))
+        let values: [String: Any] = ["tag": "v2.6.0", "assets": [[
+            "name": "native-macOS-zip", "file": "Moisten-2.6.0-native-macOS.zip",
+            "size": 100, "sha256": String(repeating: "b", count: 64)
+        ]]]
+        let data = try JSONSerialization.data(withJSONObject: values)
+        XCTAssertEqual(try NativeRelease.parse(data, current: "2.5.0")?.latest, "2.6.0")
+        XCTAssertNil(try NativeRelease.parse(Data("{}".utf8), current: "2.5.0"))
+    }
+
+    @MainActor
+    func testPublicUpdateService() async throws {
+        guard let expected = ProcessInfo.processInfo.environment["MOISTEN_CHECK_PUBLIC_VERSION"] else {
+            throw XCTSkip("Opt in to checking the live release service")
+        }
+        let info = try await NativeRelease.check(current: "2.4.41")
+        XCTAssertEqual(info.latest, expected)
+        XCTAssertTrue(info.needsUpdate)
+        XCTAssertTrue(info.preferredDownloadURL?.hasSuffix("-native-macOS.zip") == true)
+    }
+}

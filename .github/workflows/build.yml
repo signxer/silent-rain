@@ -40,10 +40,6 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
 
-      - name: Sync Windows icon from source artwork
-        shell: bash
-        run: python -c "from PIL import Image; Image.open('icon.png').convert('RGBA').save('icon.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(72,72),(80,80),(96,96),(128,128),(256,256)])"
-
       - name: Get version
         id: version
         env:
@@ -58,182 +54,37 @@ jobs:
       - name: Build GUI EXE
         shell: bash
         # 注意：保持单行命令，多行 \ 续行在 Windows Git Bash 下会解析失败
-        run: pyinstaller -F -w --icon=icon.ico --add-data="icon.png;." --add-data="VERSION;." --name=Moisten gui.py
+        run: pyinstaller -D -w --icon=icon.ico --add-data="icon-dark.png;." --add-data="icon.png;." --add-data="VERSION;." --name=Moisten gui.py
 
-      - name: Launch frozen Windows dashboard without an account
-        timeout-minutes: 3
+      - name: Package Windows directory and test extracted executable twice
+        timeout-minutes: 6
         env:
           QT_QPA_PLATFORM: offscreen
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath .\dist\Moisten.exe -ArgumentList '--check-ui' -Wait -PassThru
-          if ($app.ExitCode -ne 0) { throw "Dashboard check failed ($($app.ExitCode))" }
-
-      - name: Rename
-        shell: bash
-        run: mv dist/Moisten.exe "dist/Moisten-${{ steps.version.outputs.VERSION }}-Windows.exe"
+          $zip = "dist/Moisten-${{ steps.version.outputs.VERSION }}-Windows.zip"
+          python -m zipfile -c $zip dist/Moisten
+          python -m zipfile -e $zip "$env:RUNNER_TEMP/portable"
+          $root = "$env:RUNNER_TEMP/portable/Moisten"
+          if (!(Test-Path "$root/_internal/icon-dark.png")) { throw "Missing runtime assets" }
+          python -c "import hashlib,sys,pathlib,windows_update as w; z=pathlib.Path(sys.argv[1]); w.stage_update(z,sys.argv[2],pathlib.Path('VERSION').read_text().strip(),hashlib.sha256(z.read_bytes()).hexdigest())" $zip "$root/Moisten.exe"
+          if ($LASTEXITCODE -ne 0) { throw "ZIP update check failed" }
+          1..2 | ForEach-Object {
+            $app = Start-Process -FilePath "$root/Moisten.exe" -ArgumentList '--check-ui' -Wait -PassThru
+            if ($app.ExitCode -ne 0) { throw "Dashboard check failed ($($app.ExitCode))" }
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/*.exe
-          retention-days: 7
-
-  # ── macOS ──
-  # macos-latest = Apple Silicon（arm64），Intel Mac 不支持
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python 3.9
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.9'
-
-      - name: Install dependencies
-        run: |
-          python3 -m pip install --upgrade pip
-          pip3 install -r requirements.txt
-          pip3 install pyinstaller pillow pyyaml
-
-      - name: Run regression tests
-        run: python3 -m unittest discover -s tests -v
-
-      - name: Get version
-        id: version
-        env:
-          REQUESTED: ${{ inputs.release_version || github.ref_name }}
-        run: |
-          VERSION="$REQUESTED"
-          VERSION="${VERSION#v}"
-          echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
-          test "$VERSION" = "$(tr -d '\r\n' < VERSION)"
-
-      - name: Create icon.icns
-        run: |
-          mkdir -p icon.iconset
-          sips -z 16 16 icon.png --out icon.iconset/icon_16x16.png
-          sips -z 32 32 icon.png --out icon.iconset/icon_16x16@2x.png
-          sips -z 32 32 icon.png --out icon.iconset/icon_32x32.png
-          sips -z 64 64 icon.png --out icon.iconset/icon_32x32@2x.png
-          sips -z 128 128 icon.png --out icon.iconset/icon_128x128.png
-          sips -z 256 256 icon.png --out icon.iconset/icon_128x128@2x.png
-          sips -z 256 256 icon.png --out icon.iconset/icon_256x256.png
-          sips -z 512 512 icon.png --out icon.iconset/icon_256x256@2x.png
-          sips -z 512 512 icon.png --out icon.iconset/icon_512x512.png
-          sips -z 1024 1024 icon.png --out icon.iconset/icon_512x512@2x.png
-          iconutil -c icns icon.iconset -o icon.icns
-          rm -rf icon.iconset
-
-      - name: Build GUI .app
-        # 用 -D（onedir）而不是 -F（onefile）：
-        # -F 会把 78MB 全部塞进单个可执行文件，每次启动都要先解压到临时目录，
-        #   导致点图标后等很久；-D 只解包一次，之后直接加载，启动明显更快。
-        # 保持单行命令（多行 \ 续行在 Git Bash 下解析失败）
-        run: pyinstaller -D -w --icon=icon.icns --add-data="icon.png:." --add-data="VERSION:." --name=Moisten gui.py
-
-      - name: Create installer package
-        run: |
-          mkdir -p pkgroot/Applications dist
-          # PyInstaller 6.x 用 -D -w 在 macOS 上会直接产出完整的 Moisten.app
-          # （含 MacOS/、Frameworks/、Info.plist、_CodeSignature）。
-          # 直接用它，不再手工拼装，避免路径/签名出错。
-          ls -la dist/
-          if [ -d "dist/Moisten.app" ]; then
-            cp -R dist/Moisten.app Moisten.app
-          else
-            echo "未找到 dist/Moisten.app，回退手工拼装"
-            mkdir -p Moisten.app/Contents/MacOS Moisten.app/Contents/Frameworks Moisten.app/Contents/Resources
-            cp dist/Moisten/Moisten Moisten.app/Contents/MacOS/Moisten
-            cp -R dist/Moisten/. Moisten.app/Contents/Frameworks/
-            rm -f Moisten.app/Contents/Frameworks/Moisten
-          fi
-          # 图标：Finder 看到的是 Resources 下的 icns
-          cp icon.icns Moisten.app/Contents/Resources/icon.icns
-          cp icon.png Moisten.app/Contents/Resources/
-          # 补齐自定义 Info.plist 键（保留 PyInstaller 生成的部分）
-          PLIST="Moisten.app/Contents/Info.plist"
-          for kv in \
-            "CFBundleIconFile:icon" \
-            "CFBundleDisplayName:Moisten" \
-            "CFBundleIdentifier:com.moisten.app" \
-            "LSApplicationCategoryType:public.app-category.productivity"; do
-            key="${kv%%:*}"; val="${kv#*:}"
-            if ! /usr/libexec/PlistBuddy -c "Print :$key" "$PLIST" >/dev/null 2>&1; then
-              /usr/libexec/PlistBuddy -c "Add :$key string $val" "$PLIST" || true
-            fi
-          done
-          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${{ steps.version.outputs.VERSION }}" "$PLIST" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.VERSION }}" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ steps.version.outputs.VERSION }}" "$PLIST" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.VERSION }}" "$PLIST"
-          for k in NSHighResolutionCapable NSSupportsAutomaticGraphicsSwitching; do
-            /usr/libexec/PlistBuddy -c "Add :$k bool true" "$PLIST" 2>/dev/null || true
-          done
-          plutil -lint "$PLIST"
-          # ad-hoc 深度签名：稳定应用身份，避免权限反复询问与 Dock 重复图标
-          codesign --force --deep --sign - Moisten.app
-          codesign -dv Moisten.app 2>&1 | head -5
-          # 用 --component 而不是 --root 打包。
-          #
-          # --root 会让 pkgbuild 探测 root 里的 .app bundle，并在 PackageInfo 里
-          # 写入 <relocate><bundle id="Moisten"/></relocate>。当目标已存在同 id
-          # 的 bundle 时，installer 会判定"已安装"而**跳过文件写入**（安装记录
-          # 却照写成功）—— 表现为"装了新版、程序还是旧版本"。
-          # --component 不产生 relocate 段，覆盖安装行为正常。
-          pkgbuild \
-            --component Moisten.app \
-            --identifier com.moisten.app \
-            --version "${{ steps.version.outputs.VERSION }}" \
-            --install-location /Applications \
-            --scripts packaging/macos \
-            "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
-          # 校验：包里不得含 relocate 段（否则覆盖安装可能被跳过）
-          rm -rf /tmp/pkgchk && mkdir -p /tmp/pkgchk && cd /tmp/pkgchk
-          xar -xf "$OLDPWD/dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg" PackageInfo
-          # 只告警、不阻断：不同 runner/pyinstaller 组合下该段是否出现不一致，
-          # 且 --component 已是覆盖安装的正确方式；这里仅记录以便排查。
-          if grep -q "<relocate>" PackageInfo; then
-            echo "::warning::pkg 含 relocate 段（--component 仍出现），记录备查"
-            grep -A3 "<relocate>" PackageInfo || true
-          else
-            echo "pkg 校验通过：无 relocate 段"
-          fi
-          # 权威校验：安装包必须带 .app 与可执行文件
-          pkgutil --payload-files "$OLDPWD/dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg" \
-            | grep -q "Contents/MacOS/Moisten" || { echo "::error::pkg 缺少主可执行文件"; exit 1; }
-          echo "pkg 结构校验通过"
-          cd "$OLDPWD"
-          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
-
-          python3 -m pip install dmgbuild==1.6.5
-          python3 dmg_assets/installer.py Moisten.app "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
-
-          # 额外产出 .zip：自动更新用。
-          # pkg 需要 root 授权（系统 installer），而 zip 解压后可直接替换 .app
-          # —— 只要 .app 属主是当前用户（由 postinstall 保证），就能免密更新。
-          # 用 ditto 打包以保留符号链接、权限与扩展属性（codesign 依赖）。
-          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Moisten.app \
-            "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.zip"
-          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.zip"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          # 必须同时包含 .pkg 与 .zip：
-          # .pkg 用于首次安装/手动分发，.zip 用于免密自动更新（解压替换 .app）
-          path: |
-            dist/*.dmg
-            dist/*.pkg
-            dist/*.zip
+          path: dist/*-Windows.zip
+          if-no-files-found: error
           retention-days: 7
 
   # ── Release ──
   release:
-    needs: [build-windows, build-macos, native]
+    needs: [build-windows, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -252,7 +103,7 @@ jobs:
           python3 packaging/release_manifest.py > /tmp/releases.json
           cat /tmp/releases.json
 
-      # Keep the original URLs working for existing Qt installations.
+      # Keep a copy beside the source tag for reproducibility.
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:

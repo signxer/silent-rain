@@ -608,13 +608,16 @@ struct AppearanceView: View {
                         Task { await model.checkForUpdate() }
                     }
                     .buttonStyle(.glass)
-                    .disabled(!model.connected || model.checkingUpdate || model.installationRequested)
+                    .disabled(model.version == "—" || model.checkingUpdate || model.installationRequested)
                     if let update = model.update, update.needsUpdate, update.preferredDownloadURL != nil {
                         Button("更新到 \(update.latest)") { confirmUpdate = true }
                             .buttonStyle(.glassProminent)
-                            .disabled(model.installationRequested)
+                            .disabled(model.installationRequested || model.checkingUpdate)
                     }
                 }
+            }
+            if updater.failed != nil || model.updateError != nil {
+                Link("前往发布页手动下载", destination: URL(string: "https://signxer.github.io/Moisten/")!)
             }
             if model.update?.needsUpdate == true, let notes = model.update?.notes, !notes.isEmpty {
                 Text(notes).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
@@ -657,11 +660,15 @@ struct AppearanceView: View {
 
     private func install() async {
         guard let update = model.update, let url = update.preferredDownloadURL else { return }
+        guard UpdateInstaller.isWritableInstallation(Bundle.main.bundleURL) else {
+            feedback = "请先将 Moisten 拖到可写的应用程序文件夹，退出安装盘中的副本后重新打开。"
+            return
+        }
         guard await model.prepareForInstall() else {
             feedback = "等待任务停止超时，请停止学习后重试。"
             return
         }
-        updater.install(from: url, expectedVersion: update.latest)
+        updater.install(from: url, expectedVersion: update.latest, digest: update.digest, size: update.size)
     }
 }
 

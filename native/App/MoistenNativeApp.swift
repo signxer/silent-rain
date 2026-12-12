@@ -2,6 +2,27 @@ import AppKit
 import SwiftUI
 
 @main
+enum MoistenEntry {
+    @MainActor
+    static func main() async {
+        // Run the exact network stack in the signed app, without starting a learning session.
+        if Array(CommandLine.arguments.dropFirst()) == ["--check-update"] {
+            let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+            do {
+                let release = try await NativeRelease.check(current: current)
+                print("current=\(current) latest=\(release.latest) needs_update=\(release.needsUpdate)")
+                print(release.preferredDownloadURL ?? "")
+                print("size=\(release.size) sha256=\(release.digest)")
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+            return
+        }
+        MoistenNativeApp.main()
+    }
+}
+
 @MainActor
 struct MoistenNativeApp: App {
     @NSApplicationDelegateAdaptor(MoistenAppDelegate.self) private var appDelegate
@@ -21,6 +42,13 @@ struct MoistenNativeApp: App {
         .defaultSize(width: 1160, height: 780)
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    model.page = .appearance
+                    Task { await model.checkForUpdate() }
+                }
+                .disabled(model.checkingUpdate || model.version == "—" || model.installationRequested)
+            }
             CommandMenu("学习") {
                 Button("开始学习") { Task { await model.start() } }
                     .keyboardShortcut(.return, modifiers: [.command])
@@ -120,8 +148,8 @@ struct WorkspaceView: View {
             PendingLearningPrompts()
                 .interactiveDismissDisabled()
         }
-        .onChange(of: updater.failed) {
-            if updater.failed != nil { model.finishInstallation() }
+        .onChange(of: updater.failureID) {
+            model.finishInstallation()
         }
         .preferredColorScheme(model.configuration.colorScheme)
     }
@@ -159,6 +187,7 @@ struct WorkspaceView: View {
                     sidebarRow(.browser)
                     sidebarRow(.exams)
                     sidebarRow(.appearance)
+                        .badge(model.update?.needsUpdate == true ? "新版本" : nil)
                 }
             }
             .listStyle(.sidebar)
@@ -243,7 +272,7 @@ enum EngineLocator {
         for origin in [Bundle.main.bundleURL, workingDirectory] {
             var dir = origin
             for _ in 0..<12 {
-                let built = dir.appendingPathComponent("native/Engine/dist/MoistenEngine")
+                let built = dir.appendingPathComponent("native/Engine/dist/MoistenEngine/MoistenEngine")
                 if fm.isExecutableFile(atPath: built.path) {
                     return Target(executable: built, arguments: [])
                 }

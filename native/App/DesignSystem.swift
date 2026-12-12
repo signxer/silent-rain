@@ -156,59 +156,20 @@ struct SignalDot: View {
 }
 
 struct TideMark: View {
-    private static let image: NSImage = {
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("icon.png")
-        let icon = Bundle.main.url(forResource: "icon", withExtension: "png") ?? source
-        return NSImage(contentsOf: icon) ?? NSApp.applicationIconImage
-    }()
-
     @Environment(\.colorScheme) private var scheme
+    private static func load(_ name: String) -> NSImage {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(name + ".png")
+        let icon = Bundle.main.url(forResource: name, withExtension: "png") ?? source
+        return NSImage(contentsOf: icon) ?? NSApp.applicationIconImage
+    }
+    private static let light = load("icon")
+    private static let dark = load("icon-dark")
 
     var body: some View {
-        let artwork = Image(nsImage: Self.image).resizable().interpolation(.high)
-        ZStack {
-            if scheme == .dark {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.12, green: 0.25, blue: 0.39),
-                                                  Color(red: 0.025, green: 0.06, blue: 0.14)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16), lineWidth: 0.7) }
-                    .frame(width: 39, height: 39)
-                artwork.mask(BookSilhouette())
-                    .shadow(color: Tide.cyan.opacity(0.35), radius: 4)
-            } else {
-                artwork
-            }
-        }
-        .frame(width: 48, height: 48)
-        .overlay {
-            Canvas { context, _ in
-                context.fill(Path(CGRect(x: 32, y: 11, width: 2, height: 2)), with: .color(Tide.sea))
-                context.fill(Path(CGRect(x: 36, y: 8, width: 2, height: 2)), with: .color(Tide.blue))
-                context.fill(Path(CGRect(x: 36, y: 13, width: 1, height: 1)), with: .color(Tide.cyan))
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// Mask the light tile only. Both appearances share the original 1024 pt artwork.
-private struct BookSilhouette: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: 275, y: 349))
-        path.addQuadCurve(to: CGPoint(x: 313, y: 313), control: CGPoint(x: 275, y: 314))
-        path.addCurve(to: CGPoint(x: 526, y: 413), control1: CGPoint(x: 396, y: 317), control2: CGPoint(x: 484, y: 354))
-        path.addCurve(to: CGPoint(x: 729, y: 309), control1: CGPoint(x: 568, y: 351), control2: CGPoint(x: 663, y: 313))
-        path.addQuadCurve(to: CGPoint(x: 747, y: 328), control: CGPoint(x: 747, y: 308))
-        path.addLine(to: CGPoint(x: 747, y: 592))
-        path.addQuadCurve(to: CGPoint(x: 696, y: 647), control: CGPoint(x: 747, y: 641))
-        path.addCurve(to: CGPoint(x: 523, y: 713), control1: CGPoint(x: 602, y: 657), control2: CGPoint(x: 550, y: 681))
-        path.addCurve(to: CGPoint(x: 327, y: 633), control1: CGPoint(x: 504, y: 664), control2: CGPoint(x: 421, y: 641))
-        path.addQuadCurve(to: CGPoint(x: 275, y: 583), control: CGPoint(x: 275, y: 629))
-        path.closeSubpath()
-        return path.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY)
-            .scaledBy(x: rect.width / 1024, y: rect.height / 1024))
+        Image(nsImage: scheme == .dark ? Self.dark : Self.light)
+            .resizable().interpolation(.high)
+            .frame(width: 48, height: 48)
+            .accessibilityHidden(true)
     }
 }

@@ -55,11 +55,11 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       - name: Build engine (standalone executable)
-        # 引擎被打成单文件可执行，内含 Python 运行时与 playwright/rich 等依赖，
+        # 引擎使用目录包，内含 Python 运行时与 playwright/rich 等依赖，
         # 用户机器无需安装 Python。
         run: |
           python3 -m PyInstaller \
-            --onefile \
+            --onedir \
             --name MoistenEngine \
             --distpath native/Engine/dist \
             --workpath native/Engine/build \
@@ -72,14 +72,14 @@ jobs:
             --hidden-import engine_bridge \
             --noconfirm \
             native/Engine/engine_main.py
-          ls -lh native/Engine/dist/MoistenEngine
-          file native/Engine/dist/MoistenEngine
+          ls -lh native/Engine/dist/MoistenEngine/MoistenEngine
+          file native/Engine/dist/MoistenEngine/MoistenEngine
 
       - name: Smoke test engine
         # 关键回归：引擎必须能独立跑起来、版本号正确、浏览器可启动。
         run: |
           set -euo pipefail
-          ENG="$(pwd)/native/Engine/dist/MoistenEngine"
+          ENG="$(pwd)/native/Engine/dist/MoistenEngine/MoistenEngine"
           OUT=$(printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"engine.version"}' \
             '{"jsonrpc":"2.0","id":2,"method":"input.parse_urls","params":{"text":"https://u.ccb.com/course/#/course?id=abc"}}' \
@@ -97,7 +97,7 @@ jobs:
       - name: Smoke test browser automation
         run: |
           set -euo pipefail
-          ENG="$(pwd)/native/Engine/dist/MoistenEngine"
+          ENG="$(pwd)/native/Engine/dist/MoistenEngine/MoistenEngine"
           # 注意：macOS 自带的是 BSD 工具集，没有 GNU 的 timeout 命令
           # （曾因 "timeout: command not found" 导致 exit 127）。
           # 这里用 perl 的 alarm 实现超时，或用 gtimeout 若存在。
@@ -144,12 +144,12 @@ jobs:
           cp "$BIN" "$APP/Contents/MacOS/MoistenNative"
 
           # 引擎可执行
-          cp native/Engine/dist/MoistenEngine "$APP/Contents/Resources/engine/MoistenEngine"
+          ditto native/Engine/dist/MoistenEngine "$APP/Contents/Resources/engine"
           chmod +x "$APP/Contents/Resources/engine/MoistenEngine"
 
           # 图标
           cp icon.icns "$APP/Contents/Resources/icon.icns"
-          cp icon.png  "$APP/Contents/Resources/icon.png"
+          cp icon.png icon-dark.png "$APP/Contents/Resources/"
 
           # Info.plist
           cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -183,6 +183,12 @@ jobs:
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent Moisten.app \
             "Moisten-${{ steps.version.outputs.VERSION }}-native-macOS.zip"
           ls -lh *.zip
+
+      - name: Test actual update ZIP, invalid version and rollback
+        env:
+          MOISTEN_UPGRADE_ARCHIVE: ${{ github.workspace }}/dist/Moisten-${{ steps.version.outputs.VERSION }}-native-macOS.zip
+          MOISTEN_UPGRADE_VERSION: ${{ steps.version.outputs.VERSION }}
+        run: swift test --package-path native --filter UpdateTests
 
       - name: Package and verify drag-to-install DMG
         run: |

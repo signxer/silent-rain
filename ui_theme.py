@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 from PySide6.QtCore import Qt, QSize, Signal, QRectF
-from PySide6.QtGui import QColor, QPalette, QPainter, QPixmap, QLinearGradient, QPainterPath
+from PySide6.QtGui import QColor, QPalette, QPainter, QPixmap, QLinearGradient
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QSizePolicy, QVBoxLayout,
     QDialog, QGraphicsDropShadowEffect, QProgressBar, QWidget,
@@ -71,7 +71,7 @@ class RoundedGradientProgressBar(QProgressBar):
 
 
 def _patch_navigation_item_paint():
-    """QFluent 导航项使用 QPainter 自绘，QSS 无法覆盖选中背景；统一改为参考稿的珊瑚色选中态。"""
+    """QFluent 导航项使用 QPainter 自绘，QSS 无法覆盖选中背景；选中态沿用工作台蓝青色。"""
     global _NAVIGATION_PATCHED
     if _NAVIGATION_PATCHED:
         return
@@ -86,8 +86,8 @@ def _patch_navigation_item_paint():
         if not self.isEnabled():
             painter.setOpacity(0.45)
         is_dark = QApplication.instance().palette().color(QPalette.Window).lightness() < 128
-        active_bg = "#352A3B" if is_dark else "#FFF0F1"
-        active_accent = "#FF9BA4" if is_dark else "#FF6E6A"
+        active_bg = "#223950" if is_dark else "#DDECFD"
+        active_accent = "#55E1D6" if is_dark else "#146CDA"
         normal_icon = "#E2ECFA" if is_dark else "#0B2347"
         if self.isSelected:
             painter.setPen(Qt.NoPen)
@@ -97,14 +97,14 @@ def _patch_navigation_item_paint():
             painter.drawRoundedRect(0, 0, 4, self.height(), 2, 2)
         elif self.isAboutSelected and self.isEnabled():
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(78, 53, 67, 150) if is_dark else QColor(255, 240, 241, 150))
+            painter.setBrush(QColor(43, 81, 110, 150) if is_dark else QColor(220, 239, 255, 150))
             painter.drawRoundedRect(self.rect(), 12, 12)
         drawIcon(self._icon, painter, QRectF(19.5, 9.5, 17, 17),
                  fill=active_accent if self.isSelected else normal_icon)
         if self.isCompacted:
             return
         font = self.font()
-        font.setPointSize(14)
+        font.setPixelSize(15)
         painter.setFont(font)
         painter.setPen(self.textColor())
         painter.drawText(QRectF(54, 0, self.width() - 66, self.height()),
@@ -134,13 +134,13 @@ class ThemeTokens:
 
 LIGHT = ThemeTokens(
     page="#EDF7FC", surface="#FFFFFF", surface_alt="#F2F7FB", border="#DCE8F2",
-    text="#0B2347", text_muted="#7690AF", accent="#2B83F6", accent_soft="#E4F0FF",
+    text="#0B2347", text_muted="#50687F", accent="#2B83F6", accent_soft="#E4F0FF",
     accent_strong="#0D5CC4", success="#18B8B4", warning="#E5A04F", danger="#FF6E6A",
     shadow="rgba(25, 72, 120, 0.14)",
 )
 
 DARK = ThemeTokens(
-    page="#111827", surface="#182236", surface_alt="#202D43", border="#33435E",
+    page="#0B1927", surface="#152B3C", surface_alt="#193449", border="#20394B",
     text="#F4F7FF", text_muted="#AEB9CE", accent="#61A7FF", accent_soft="#203D67",
     accent_strong="#8AC2FF", success="#5DDBC5", warning="#F3BF6F", danger="#FF8E9E",
     shadow="rgba(0, 0, 0, 0.32)",
@@ -172,8 +172,8 @@ def _stylesheet(t: ThemeTokens) -> str:
     light_border = "rgba(255, 255, 255, 0.96)" if t is LIGHT else t.border
     nav_surface = "rgba(255, 255, 255, 0.72)" if t is LIGHT else t.surface
     slogan_color = t.text_muted
-    active_nav_bg = "#352A3B" if is_dark else "#FFF0F1"
-    active_nav_fg = "#FF9BA4" if is_dark else "#FF6E6A"
+    active_nav_bg = "#223950" if is_dark else "#DDECFD"
+    active_nav_fg = "#55E1D6" if is_dark else "#146CDA"
     icon_surface = "#223653" if is_dark else "#E5F0FF"
     table_alt = "rgba(31, 45, 66, 0.72)" if is_dark else "rgba(246, 251, 254, 0.72)"
     table_header = "rgba(31, 45, 66, 0.92)" if is_dark else "rgba(240, 247, 252, 0.86)"
@@ -205,17 +205,18 @@ def _stylesheet(t: ThemeTokens) -> str:
     QLabel#pageTitle {{ color: {t.text}; font-size: 26px; font-weight: 700; }}
     QLabel#pageSubtitle, QLabel#muted {{ color: {t.text_muted}; }}
     QLabel#dashboardGreeting {{ color: {t.text_muted}; font-size: 13px; }}
-    QLabel#dashboardTitle {{ color: {t.text}; font-size: 23px; font-weight: 750; }}
+    QLabel#dashboardTitle {{ color: {t.text}; font-size: 17px; font-weight: 750; }}
     QLabel#dashboardSubtitle {{ color: {t.text_muted}; font-size: 14px; }}
     QLabel#slogan {{ color: {slogan_color}; font-size: 13px; letter-spacing: 0.3px; }}
-    QLabel#runtime {{ color: {t.text}; font-size: 17px; font-weight: 600; letter-spacing: 0.2px; }}
-    QLabel#heroKicker {{ color: {t.accent_strong}; font-size: 12px; font-weight: 700; }}
+    QLabel#runtime {{ color: {t.text_muted}; font-size: 13px; font-weight: 600; letter-spacing: 0.2px; }}
+    QLabel#heroKicker {{ color: {"#70E2D9" if is_dark else "#006F78"}; font-size: 12px; font-weight: 700; }}
     QLabel#heroTitle {{ color: {t.text}; font-size: 27px; font-weight: 750; }}
     QLabel#heroHint {{ color: {t.text_muted}; font-size: 13px; }}
     QLabel#cardTitle {{ color: {t.text}; font-size: 18px; font-weight: 800; }}
     QLabel#cardMetric {{ color: {t.text}; font-size: 20px; font-weight: 800; }}
     QLabel#metricLabel {{ color: {t.text}; font-size: 13px; font-weight: 700; }}
-    QLabel#metricText {{ color: {t.text}; font-size: 18px; font-weight: 700; }}
+    QLabel#metricText {{ color: {t.text}; font-size: 22px; font-weight: 650; }}
+    QFrame#metricDivider {{ background: {t.border}; border:none; }}
     QLabel#tableStatus {{ border: none; border-radius: 14px; padding: 5px 14px; min-width: 70px; font-size: 13px; font-weight: 700; }}
     QLabel#tableStatus[kind="active"] {{ color: {status_active[0]}; background: {status_active[1]}; }}
     QLabel#tableStatus[kind="waiting"] {{ color: {status_waiting[0]}; background: {status_waiting[1]}; }}
@@ -608,49 +609,16 @@ class BrandMark(QWidget):
         super().__init__(parent)
         self.setFixedSize(46, 46)
         self._pixmap = QPixmap(image_path) if image_path else QPixmap()
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(10)
-        shadow.setOffset(0, 3)
-        shadow.setColor(QColor(13, 66, 130, 72))
-        self.setGraphicsEffect(shadow)
+        self._dark_pixmap = QPixmap(image_path.replace("icon.png", "icon-dark.png")) if image_path else QPixmap()
 
     def paintEvent(self, event):
-        del event
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        if not self._pixmap.isNull():
-            if QApplication.instance().palette().window().color().lightness() < 128:
-                gradient = QLinearGradient(3, 3, 38, 41)
-                gradient.setColorAt(0, QColor("#20486b"))
-                gradient.setColorAt(1, QColor("#061127"))
-                p.setBrush(gradient)
-                p.setPen(QColor("#31506c"))
-                p.drawRoundedRect(4, 4, 38, 38, 10, 10)
-                # Clip the light tile using the same page silhouette as SwiftUI.
-                p.save()
-                p.translate(1, 1)
-                p.scale(44/1024, 44/1024)
-                mask = QPainterPath()
-                mask.moveTo(275, 349)
-                mask.quadTo(275, 314, 313, 313)
-                mask.cubicTo(396, 317, 484, 354, 526, 413)
-                mask.cubicTo(568, 351, 663, 313, 729, 309)
-                mask.quadTo(747, 308, 747, 328)
-                mask.lineTo(747, 592)
-                mask.quadTo(747, 641, 696, 647)
-                mask.cubicTo(602, 657, 550, 681, 523, 713)
-                mask.cubicTo(504, 664, 421, 641, 327, 633)
-                mask.quadTo(275, 629, 275, 583)
-                mask.closeSubpath()
-                p.setClipPath(mask)
-                p.drawPixmap(QRectF(0, 0, 1024, 1024), self._pixmap, self._pixmap.rect())
-                p.restore()
-            else:
-                p.drawPixmap(QRectF(1, 1, 44, 44), self._pixmap, self._pixmap.rect())
-            p.fillRect(31, 11, 2, 2, QColor("#13babb"))
-            p.fillRect(35, 8, 2, 2, QColor("#599fff"))
-            p.fillRect(35, 13, 1, 1, QColor("#12c9c1"))
-        p.end()
+        dark = QApplication.instance().palette().window().color().lightness() < 128
+        image = self._dark_pixmap if dark and not self._dark_pixmap.isNull() else self._pixmap
+        if not image.isNull():
+            p = QPainter(self)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawPixmap(QRectF(self.rect()), image, image.rect())
+            p.end()
 
 
 class BrandNavigationWidget(NavigationWidget):

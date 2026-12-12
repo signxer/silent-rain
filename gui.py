@@ -49,8 +49,9 @@ from qfluentwidgets import (
 
 from flux_qt import ParticleCard
 from log_dock import LogDock
+from windows_update import stage_update, schedule_update
 from ui_theme import (
-    BrandNavigationWidget, PageHeader, StepBar, SurfaceCard,
+    BrandMark, BrandNavigationWidget, PageHeader, StepBar, SurfaceCard,
     RoundedGradientProgressBar, apply_theme, normalize_theme_mode, style_moisten_dialog,
 )
 
@@ -280,7 +281,8 @@ class _GoalRing(QWidget):
         self._value = 0
         self._track_color = QColor("#E2E7EF")
         self._bar_color = QColor("#1976F3")
-        self.setMinimumSize(80, 80)
+        self.setFixedSize(58, 58)
+        self._show_text = True
 
     def getValue(self):
         return self._value
@@ -296,28 +298,30 @@ class _GoalRing(QWidget):
         self.update()
 
     def setTextVisible(self, visible):
-        # 与 QFluentWidgets.ProgressRing 保持兼容；本实现始终显示百分比。
-        del visible
+        self._show_text = visible
 
     def paintEvent(self, event):
         del event
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark_theme()
-        margin = 11
+        margin = 6
         diameter = min(self.width(), self.height()) - margin * 2
         rect = (self.width() - diameter) / 2, (self.height() - diameter) / 2, diameter, diameter
         track_color = QColor("#3D4D65") if dark else self._track_color
         bar_color = QColor("#61C6FF") if dark and self._bar_color.name().lower() == "#1976f3" else self._bar_color
         text_color = QColor("#F4F7FF") if dark else QColor("#17213D")
-        p.setPen(QPen(track_color, 8, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(track_color, 4, Qt.SolidLine, Qt.RoundCap))
         p.drawArc(*[int(v) for v in rect], 0, 360 * 16)
-        p.setPen(QPen(bar_color, 8, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(bar_color, 4, Qt.SolidLine, Qt.RoundCap))
         if self._value:
             p.drawArc(*[int(v) for v in rect], 90 * 16, -int(self._value * 360 * 16 / 100))
+        if not self._show_text:
+            p.end()
+            return
         p.setPen(text_color)
         font = p.font()
-        font.setPointSize(16)
+        font.setPixelSize(12)
         font.setBold(True)
         p.setFont(font)
         p.drawText(self.rect(), Qt.AlignCenter, f"{self._value}%")
@@ -551,13 +555,13 @@ def _looks_like_installer(path) -> bool:
 
 
 def _releases_json_candidates():
-    """更新清单的候选地址：加速节点优先、直连兜底，并带时间戳绕过缓存。
+    """更新清单只从发布仓库和 Pages 获取，避免第三方同时控制文件和校验值。
 
     raw CDN 与 gh-proxy 都会缓存：刚发布新版本时，先到的可能还是旧副本。
     带时间戳可以把缓存键打散，尽量拿到最新清单。
     """
     stamp = int(time.time())
-    ordered = with_gh_proxies(RELEASES_JSON_URL)
+    ordered = [DOWNLOAD_URL + "releases.json", RELEASES_JSON_URL]
     return [f"{u}{'&' if '?' in u else '?'}t={stamp}" for u in ordered]
 
 
@@ -676,6 +680,13 @@ def check_for_update():
     for asset in data.get("assets", []):
         name = asset.get("name", "")
         fname = asset.get("file", "")
+        if name == "Windows-zip":
+            if (not re.fullmatch(r"\d+\.\d+\.\d+", latest)
+                    or fname != f"Moisten-{latest}-Windows.zip"
+                    or not re.fullmatch("[a-f0-9]{64}", str(asset.get("sha256")))):
+                continue
+            download_urls["Windows-sha256"] = asset["sha256"]
+            download_urls["Windows-version"] = latest
         if fname:
             download_urls[name] = f"https://github.com/{REPO_NAME}/releases/download/{data.get('tag', '')}/{fname}"
     # 数字比较：仅当线上版本严格更新才提示（避免 dev 版本被提示降级）
@@ -870,7 +881,7 @@ class WelcomeScreen(QWidget):
         layout.setSpacing(16)
         layout.setAlignment(Qt.AlignCenter)
 
-        self.lbl_icon = IconWidget(FIF.EDUCATION, self)
+        self.lbl_icon = BrandMark(_get_resource_path("icon.png"), self)
         self.lbl_icon.setFixedSize(72, 72)
         layout.addWidget(self.lbl_icon, 0, Qt.AlignHCenter)
 
@@ -878,12 +889,12 @@ class WelcomeScreen(QWidget):
         self.lbl_title.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.lbl_title)
 
-        version = CaptionLabel(f"v{CURRENT_VERSION} · 青黛润物工作台")
+        version = CaptionLabel(f"v{CURRENT_VERSION} · 桌面学习工作台")
         version.setObjectName("statusPill")
         version.setAlignment(Qt.AlignCenter)
         layout.addWidget(version, 0, Qt.AlignHCenter)
 
-        self.lbl_sub = BodyLabel("网络课程自动学习工具 · 随风潜入夜，润物细无声")
+        self.lbl_sub = BodyLabel("集中管理学习目标、课程进度和运行日志")
         self.lbl_sub.setObjectName("pageSubtitle")
         self.lbl_sub.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.lbl_sub)
@@ -899,7 +910,7 @@ class WelcomeScreen(QWidget):
         ]
         for title, desc in feats:
             card = HeaderCardWidget(self)
-            card.setBorderRadius(10)
+            card.setBorderRadius(16)
             card.setFixedWidth(440)
             card.setTitle(title)
             card.viewLayout.setContentsMargins(20, 8, 20, 12)
@@ -988,9 +999,9 @@ class ConfigScreen(QWidget):
 
         title_map = {
             "all": ("运行配置", "设置工作线程数、浏览器模式和考试自动答题"),
-            "runtime": ("运行与浏览器", "调整 worker、浏览器和启动方式"),
+            "runtime": ("运行与浏览器", "设置并行线程、浏览器和启动方式"),
             "exam": ("考试设置", "配置训练营考试的自动答题能力"),
-            "appearance": ("外观设置", "选择主题和动效偏好"),
+            "appearance": ("外观与更新", "选择主题、调整动效并检查新版本"),
         }
         title, subtitle = title_map.get(self.section, title_map["all"])
         layout.addWidget(PageHeader(title, subtitle))
@@ -1003,7 +1014,7 @@ class ConfigScreen(QWidget):
         # Workers card
         workers_card = HeaderCardWidget(self)
         workers_card.setTitle("工作线程数")
-        workers_card.setBorderRadius(8)
+        workers_card.setBorderRadius(16)
         workers_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         w_layout = QHBoxLayout()
         w_layout.setSpacing(12)
@@ -1027,7 +1038,7 @@ class ConfigScreen(QWidget):
         # Browser settings card (headless + engine merged)
         browser_card = HeaderCardWidget(self)
         browser_card.setTitle("浏览器设置")
-        browser_card.setBorderRadius(8)
+        browser_card.setBorderRadius(16)
         # 卡片 viewLayout 是 QHBoxLayout：边距只设一次，内层归零（避免叠加）
         browser_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         card_layout = QVBoxLayout()
@@ -1104,7 +1115,7 @@ class ConfigScreen(QWidget):
         # Exam settings card (DeepSeek 自动答题)
         exam_card = HeaderCardWidget(self)
         exam_card.setTitle("考试自动答题（DeepSeek）")
-        exam_card.setBorderRadius(8)
+        exam_card.setBorderRadius(16)
         exam_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         exam_layout = QVBoxLayout()
         exam_layout.setSpacing(14)
@@ -1209,7 +1220,7 @@ class ConfigScreen(QWidget):
 
         appearance_card = HeaderCardWidget(self)
         appearance_card.setTitle("外观与动效")
-        appearance_card.setBorderRadius(10)
+        appearance_card.setBorderRadius(16)
         appearance_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         appearance_layout = QVBoxLayout()
         appearance_layout.setContentsMargins(0, 0, 0, 0)
@@ -1244,6 +1255,17 @@ class ConfigScreen(QWidget):
         appearance_layout.addLayout(motion_row)
         appearance_card.viewLayout.addLayout(appearance_layout)
         layout.addWidget(appearance_card)
+        if self.section == "appearance":
+            updates = SurfaceCard()
+            row = QHBoxLayout(updates)
+            row.setContentsMargins(18, 14, 18, 14)
+            row.addWidget(BrandMark(_get_resource_path("icon.png")))
+            row.addWidget(StrongBodyLabel(f"润物 Moisten   ·   v{CURRENT_VERSION}"))
+            row.addStretch()
+            check = PushButton("检查更新")
+            check.clicked.connect(lambda: self.window().screen_dashboard._check_update_manual())
+            row.addWidget(check)
+            layout.addWidget(updates)
 
         self._section_widgets = {
             "runtime": (workers_card, browser_card),
@@ -1484,7 +1506,7 @@ class LoginScreen(QWidget):
         # Account card
         account_card = HeaderCardWidget(self)
         account_card.setTitle("账号信息")
-        account_card.setBorderRadius(8)
+        account_card.setBorderRadius(16)
         a_layout = QFormLayout()
         a_layout.setSpacing(16)
         a_layout.setContentsMargins(0, 8, 0, 8)
@@ -1506,7 +1528,7 @@ class LoginScreen(QWidget):
         # Mode card
         mode_card = HeaderCardWidget(self)
         mode_card.setTitle("登录方式")
-        mode_card.setBorderRadius(8)
+        mode_card.setBorderRadius(16)
         m_layout = QHBoxLayout()
         m_layout.setSpacing(20)
         m_layout.setContentsMargins(0, 8, 0, 8)
@@ -1661,7 +1683,7 @@ class GoalScreen(QWidget):
         # 集中培训卡片
         central_card = HeaderCardWidget(self)
         central_card.setTitle("集中培训")
-        central_card.setBorderRadius(8)
+        central_card.setBorderRadius(16)
         central_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         c_layout = QVBoxLayout()
         c_layout.setSpacing(10)
@@ -1737,7 +1759,7 @@ class GoalScreen(QWidget):
         # 网络自学卡片
         online_card = HeaderCardWidget(self)
         online_card.setTitle("网络自学")
-        online_card.setBorderRadius(8)
+        online_card.setBorderRadius(16)
         online_card.viewLayout.setContentsMargins(24, 8, 24, 16)
         o_layout = QVBoxLayout()
         o_layout.setSpacing(10)
@@ -1978,7 +2000,7 @@ class ModeScreen(QWidget):
         # 显式行高杜绝裁切；内容贴分割线、按钮留出底边距）
         auto_card = HeaderCardWidget(self)
         auto_card.setTitle("自动模式")
-        auto_card.setBorderRadius(10)
+        auto_card.setBorderRadius(16)
         auto_card.setMinimumHeight(150)
         auto_card.viewLayout.setContentsMargins(24, 6, 24, 14)
         a_layout = QVBoxLayout()
@@ -2008,7 +2030,7 @@ class ModeScreen(QWidget):
         # Manual mode card
         manual_card = HeaderCardWidget(self)
         manual_card.setTitle("手动模式")
-        manual_card.setBorderRadius(10)
+        manual_card.setBorderRadius(16)
         manual_card.setMinimumHeight(150)
         manual_card.viewLayout.setContentsMargins(24, 6, 24, 14)
         m_layout = QVBoxLayout()
@@ -2132,7 +2154,7 @@ class ManualScreen(QWidget):
         # URL input card
         input_card = HeaderCardWidget(self)
         input_card.setTitle("课程链接")
-        input_card.setBorderRadius(8)
+        input_card.setBorderRadius(16)
         i_layout = QVBoxLayout()
         i_layout.setSpacing(8)
         i_layout.setContentsMargins(0, 8, 0, 8)
@@ -2315,8 +2337,16 @@ class DashboardScreen(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.current_card.setFixedHeight(max(152, min(236, int(self.height() * 0.26))))
-        self.log_card.setFixedHeight(max(146, min(204, int(self.height() * 0.23))))
+        self.current_card.setFixedHeight(max(205, min(295, int(self.height() * 0.32))))
+        self._layout_logs()
+
+    def _layout_logs(self):
+        self.log_card.setFixedHeight(max(148, min(240, int(self.height() * 0.245))))
+        if self.log_card.expanded:
+            self.log_card.setFixedHeight(max(210, self.height() - self.current_card.height() - 95))
+        self._metrics.setVisible(not self.log_card.expanded)
+        self._thread_panel.setVisible(not self.log_card.expanded)
+
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -2324,101 +2354,46 @@ class DashboardScreen(QWidget):
         layout.setContentsMargins(22, 14, 22, 16)
         layout.setSpacing(12)
 
-        def icon_box(kind, color="#2B83F6"):
-            box = QFrame(self)
-            box.setObjectName("cardIcon")
-            box.setFixedSize(36, 36)
-            box_layout = QHBoxLayout(box)
-            box_layout.setContentsMargins(4, 4, 4, 4)
-            box_layout.setAlignment(Qt.AlignCenter)
-            icon_widget = _MetricIcon(kind, color, box)
-            box_layout.addWidget(icon_widget, 0, Qt.AlignCenter)
-            return box
-
         def text_label(text, object_name):
             label = QLabel(text, self)
             label.setObjectName(object_name)
             return label
 
-        def toolbar_divider():
-            divider = QFrame(self)
-            divider.setFixedSize(1, 26)
-            divider.setStyleSheet(
-                f"background: {'#34465D' if _is_dark_theme() else '#D9E5EF'}; border: none;"
-            )
-            return divider
-
         header = QHBoxLayout()
-        header.setSpacing(12)
         header.addWidget(text_label("学习概览", "dashboardTitle"))
         header.addStretch()
-        toolbar = QWidget(self)
-        toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        toolbar_layout.setSpacing(12)
-
-        self.lbl_mode = CaptionLabel("")
-        self.lbl_mode.setObjectName("statusPill")
-        self.lbl_mode.setFixedHeight(38)
-        toolbar_layout.addWidget(self.lbl_mode)
-        self.lbl_session_state = CaptionLabel("准备中")
-        self.lbl_session_state.setObjectName("statusPill")
-        self.lbl_session_state.setProperty("success", True)
-        self.lbl_session_state.setFixedHeight(38)
-        toolbar_layout.addWidget(self.lbl_session_state)
-        self.lbl_runtime = CaptionLabel("00:00:00")
-        self.lbl_runtime.setObjectName("runtime")
-        self.lbl_runtime.setAlignment(Qt.AlignCenter)
-        self.lbl_runtime.setFixedWidth(76)
-        toolbar_layout.addWidget(self.lbl_runtime)
-        toolbar_layout.addWidget(toolbar_divider())
-
-        self.btn_stop = TransparentToolButton(self)
-        self.btn_stop.setObjectName("topIconButton")
-        self.btn_stop.setIcon(FIF.POWER_BUTTON)
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.setIconSize(QSize(19, 19))
-        self.btn_stop.setFixedSize(42, 40)
-        self.btn_stop.setToolTip("停止学习")
-        self.btn_stop.clicked.connect(self._on_stop_clicked)
-        toolbar_layout.addWidget(self.btn_stop)
-        toolbar_layout.addWidget(toolbar_divider())
-
-        btn_update = TransparentToolButton(self)
-        btn_update.setObjectName("topIconButton")
-        btn_update.setIcon(FIF.CLOUD)
-        btn_update.setIconSize(QSize(19, 19))
-        btn_update.setFixedSize(42, 40)
-        btn_update.setToolTip("检查更新")
-        btn_update.clicked.connect(self._check_update_manual)
-        toolbar_layout.addWidget(btn_update)
-        toolbar_layout.addWidget(toolbar_divider())
-        self.btn_log_open = TransparentToolButton(self)
-        self.btn_log_open.setObjectName("topIconButton")
-        self.btn_log_open.setIcon(FIF.DOCUMENT)
-        self.btn_log_open.setIconSize(QSize(19, 19))
-        self.btn_log_open.setFixedSize(42, 40)
-        self.btn_log_open.setToolTip("展开日志")
+        self.lbl_updated = text_label("尚未同步", "cardMeta")
+        header.addWidget(self.lbl_updated)
+        self.btn_log_open = PushButton(FIF.DOCUMENT, "运行日志")
         self.btn_log_open.clicked.connect(self._toggle_log)
-        toolbar_layout.addWidget(self.btn_log_open)
-        header.addWidget(toolbar)
+        header.addWidget(self.btn_log_open)
         layout.addLayout(header)
+
         self.current_card = ParticleCard(self)
         hero_layout = QHBoxLayout(self.current_card)
-        hero_layout.setContentsMargins(28, 16, 24, 16)
+        hero_layout.setContentsMargins(28, 13, 24, 13)
+        hero_left = QVBoxLayout()
+        hero_left.setAlignment(Qt.AlignVCenter)
+        hero_left.setSpacing(12)
+        context = QHBoxLayout()
+        context.setSpacing(9)
+        self.lbl_session_state = text_label("准备中", "heroKicker")
+        self.lbl_mode = text_label("", "heroKicker")
+        context.addWidget(text_label("●", "heroKicker"))
+        context.addWidget(self.lbl_session_state)
+        context.addWidget(self.lbl_mode)
+        context.addStretch()
+        hero_left.addLayout(context)
         hero_text_widget = QWidget(self.current_card)
         hero_text = QVBoxLayout(hero_text_widget)
         hero_text.setContentsMargins(0, 0, 0, 0)
         hero_text.setSpacing(10)
-        hero_text.setAlignment(Qt.AlignVCenter)
-        kicker = QLabel("●   当前课程")
-        kicker.setObjectName("heroKicker")
-        hero_text.addWidget(kicker)
         self.lbl_current_task = ElidedLabel()
         self.lbl_current_task.setElidedText("尚未开始学习")
         self.lbl_current_task.setObjectName("heroTitle")
         hero_text.addWidget(self.lbl_current_task)
         self.lbl_current_hint = QLabel("开始学习后，在这里查看当前课程和进度")
+        self.lbl_current_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.lbl_current_hint.setObjectName("heroHint")
         self.lbl_current_hint.setWordWrap(False)
         hero_text.addWidget(self.lbl_current_hint)
@@ -2431,116 +2406,97 @@ class DashboardScreen(QWidget):
         self.current_progress.setValue(0)
         self.current_progress.setFixedHeight(7)
         self.current_progress.setTextVisible(False)
-        hero_text.insertWidget(2, self.current_progress)
-        hero_layout.addWidget(hero_text_widget, 5)
+        hero_text.insertWidget(1, self.current_progress)
+        hero_left.addWidget(hero_text_widget)
+        actions = QHBoxLayout()
+        self.btn_stop = PushButton(FIF.PAUSE, "停止学习")
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.clicked.connect(self._on_stop_clicked)
+        self.btn_restart = PrimaryPushButton(FIF.PLAY, "继续学习")
+        self.btn_restart.clicked.connect(self.start_learning)
+        self.btn_restart.hide()
+        settings = PushButton(FIF.SETTING, "学习设置")
+        settings.clicked.connect(lambda: self.window()._on_navigation("learning"))
+        for button in (self.btn_stop, self.btn_restart, settings):
+            button.setFixedHeight(35)
+            actions.addWidget(button)
+        actions.addStretch()
+        hero_left.addLayout(actions)
+        hero_layout.addLayout(hero_left, 5)
         hero_layout.addStretch(6)
         layout.addWidget(self.current_card)
 
-        info_row = QHBoxLayout()
-        info_row.setSpacing(12)
-        hours_card = SurfaceCard(self)
-        hl = QVBoxLayout(hours_card)
-        hl.setContentsMargins(18, 10, 18, 12)
-        hl.setSpacing(6)
-        hl_title = QHBoxLayout()
-        hl_title.addWidget(icon_box("clock", "#2B83F6"))
-        hl_title.addWidget(text_label("训练学时", "cardTitle"))
-        hl_title.addStretch()
-        self.lbl_updated = CaptionLabel("更新: --")
-        self.lbl_updated.setObjectName("cardMeta")
-        hl_title.addWidget(self.lbl_updated)
-        hl.addLayout(hl_title)
-
+        self._metrics = SurfaceCard(self)
+        summary = QVBoxLayout(self._metrics)
+        summary.setContentsMargins(22, 13, 22, 13)
+        summary.setSpacing(6)
         metrics = QHBoxLayout()
-        metrics.setContentsMargins(0, 0, 0, 0)
-        metrics.setSpacing(0)
-
-        def metric_column(label, value_widget):
-            col = QVBoxLayout()
-            col.setAlignment(Qt.AlignCenter)
-            col.setSpacing(5)
-            caption = QLabel(label)
-            caption.setObjectName("metricLabel")
-            caption.setAlignment(Qt.AlignCenter)
-            col.addWidget(caption)
-            value_widget.setAlignment(Qt.AlignCenter)
-            value_widget.setObjectName("metricText")
-            value_widget.setWordWrap(True)
-            col.addWidget(value_widget)
-            return col
-
-        self.lbl_central = QLabel("-- 学时")
-        self.lbl_online = QLabel("-- 学时")
-        self.lbl_session = QLabel("-- 学时")
-        metrics.addLayout(metric_column("集中培训", self.lbl_central), 1)
-        separator1 = QFrame(self)
-        separator1.setFrameShape(QFrame.VLine)
-        separator1.setFrameShadow(QFrame.Plain)
-        separator1.setStyleSheet(
-            f"color: {'#34465D' if _is_dark_theme() else '#DDEAF5'};"
-        )
-        metrics.addWidget(separator1)
-        metrics.addLayout(metric_column("网络自学", self.lbl_online), 1)
-        separator2 = QFrame(self)
-        separator2.setFrameShape(QFrame.VLine)
-        separator2.setFrameShadow(QFrame.Plain)
-        separator2.setStyleSheet(
-            f"color: {'#34465D' if _is_dark_theme() else '#DDEAF5'};"
-        )
-        metrics.addWidget(separator2)
-        metrics.addLayout(metric_column("本次已学", self.lbl_session), 1)
-        hl.addLayout(metrics, 1)
+        metrics.setSpacing(20)
+        self.central_ring = _GoalRing()
+        self.online_ring = _GoalRing()
+        self.central_ring.setCustomBarColor("#1CC7B8")
+        self.online_ring.setCustomBarColor("#398CF8")
+        self.progress_ring = self.central_ring
         self.sparkline = _Sparkline()
-        self.sparkline.setFixedHeight(1)
-        info_row.addWidget(hours_card, 1)
-
-        goal_card = SurfaceCard(self)
-        gl = QHBoxLayout(goal_card)
-        gl.setContentsMargins(18, 10, 18, 12)
-        gl.setSpacing(18)
-        gl_left = QVBoxLayout()
-        gl_left.setSpacing(6)
-        gl_title = QHBoxLayout()
-        gl_title.addWidget(icon_box("target", "#1FB8B7"))
-        gl_title.addWidget(text_label("学习目标", "cardTitle"))
-        gl_title.addStretch()
-        gl_left.addLayout(gl_title)
-        self.lbl_goal_info = BodyLabel("--")
+        self.sparkline.setFixedSize(65, 40)
+        self.lbl_central = text_label("—", "metricText")
+        self.lbl_online = text_label("—", "metricText")
+        self.lbl_session = text_label("—", "metricText")
+        for i, (kind, title, value, graphic) in enumerate((
+            ("cap", "集中培训", self.lbl_central, self.central_ring),
+            ("laptop", "网络自学", self.lbl_online, self.online_ring),
+            ("clock", "本次已学", self.lbl_session, self.sparkline),
+        )):
+            if i:
+                separator = QFrame()
+                separator.setObjectName("metricDivider")
+                separator.setFixedSize(1, 55)
+                metrics.addWidget(separator)
+            pair = QHBoxLayout()
+            labels = QVBoxLayout()
+            labels.setSpacing(2)
+            caption = QHBoxLayout()
+            caption.setSpacing(6)
+            caption.addWidget(_MetricIcon(kind, "#308AF9" if i == 1 else "#18B8B4"))
+            caption.addWidget(text_label(title, "metricLabel"))
+            caption.addStretch()
+            labels.addLayout(caption)
+            labels.addWidget(value)
+            pair.addLayout(labels, 1)
+            pair.addWidget(graphic)
+            metrics.addLayout(pair, 1)
+        summary.addLayout(metrics)
+        goal = QHBoxLayout()
+        self.lbl_goal_info = text_label("等待目标", "cardMeta")
         self.lbl_goal_info.setWordWrap(True)
-        gl_left.addWidget(self.lbl_goal_info)
-        self.goal_progress = RoundedGradientProgressBar(self)
+        self.lbl_goal_info.setMinimumWidth(228)
+        goal.addWidget(self.lbl_goal_info)
+        self.goal_progress = RoundedGradientProgressBar()
         self.goal_progress.setRange(0, 100)
         self.goal_progress.setValue(0)
+        self.goal_progress.setFixedHeight(5)
         self.goal_progress.setTextVisible(False)
-        self.goal_progress.setFixedHeight(7)
-        gl_left.addWidget(self.goal_progress)
-        self.lbl_eta = CaptionLabel("")
-        self.lbl_eta.setObjectName("cardMeta")
-        gl_left.addWidget(self.lbl_eta)
-        gl_left.addStretch()
-        gl.addLayout(gl_left, 1)
-        self.progress_ring = _GoalRing()
-        self.progress_ring.setFixedSize(88, 88)
-        self.progress_ring.setValue(0)
-        self.progress_ring.setTextVisible(True)
-        gl.addWidget(self.progress_ring)
-        info_row.addWidget(goal_card, 1)
-        layout.addLayout(info_row)
+        goal.addWidget(self.goal_progress, 1)
+        self.lbl_eta = text_label("", "cardMeta")
+        goal.addWidget(self.lbl_eta)
+        summary.addLayout(goal)
+        layout.addWidget(self._metrics)
 
-        table_card = SurfaceCard(self)
+        table_card = QWidget(self)
+        self._thread_panel = table_card
         tl = QVBoxLayout(table_card)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(0)
+        tl.setContentsMargins(2, 4, 2, 0)
+        tl.setSpacing(5)
         table_header = QHBoxLayout()
-        table_header.setContentsMargins(18, 8, 18, 6)
-        table_header.setSpacing(10)
-        table_header.addWidget(icon_box("bars", "#2B83F6"))
-        table_header.addWidget(text_label("学习进度", "cardTitle"))
-        table_header.addStretch()
-        self.lbl_progress_summary = CaptionLabel("")
-        self.lbl_progress_summary.setObjectName("cardMeta")
+        table_header.addWidget(text_label("学习线程", "cardTitle"))
+        self.thread_count = text_label("", "cardMeta")
+        table_header.addWidget(self.thread_count)
+        self.lbl_progress_summary = text_label("", "cardMeta")
         table_header.addWidget(self.lbl_progress_summary)
-        table_header.addWidget(text_label("点击课程切换焦点", "cardMeta"))
+        table_header.addStretch()
+        self.lbl_runtime = text_label("00:00:00", "runtime")
+        table_header.addWidget(text_label("已运行", "cardMeta"))
+        table_header.addWidget(self.lbl_runtime)
         tl.addLayout(table_header)
 
         self.table = TableWidget()
@@ -2552,24 +2508,25 @@ class DashboardScreen(QWidget):
         header_view.setSectionResizeMode(2, QHeaderView.Fixed)
         header_view.setSectionResizeMode(3, QHeaderView.Fixed)
         header_view.setSectionResizeMode(4, QHeaderView.Fixed)
-        header_view.setFixedHeight(31)
+        header_view.hide()
         self.table.setColumnWidth(0, 54)
         # 进度条需要足够宽来分辨百分比；课程列继续使用剩余空间。
-        self.table.setColumnWidth(2, 170)
+        self.table.setColumnWidth(2, 210)
         self.table.setColumnWidth(3, 84)
-        self.table.setColumnWidth(4, 144)
+        self.table.setColumnWidth(4, 128)
         self.table.setEditTriggers(TableWidget.NoEditTriggers)
         self.table.setSelectionMode(TableWidget.NoSelection)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(46)
-        self.table.setBorderRadius(8)
+        self.table.setBorderRadius(16)
         tl.addWidget(self.table)
         self.table.cellClicked.connect(self._focus_worker)
         layout.addWidget(table_card, 1)
         self.log_card = LogDock(self)
         self.log_card.closeRequested.connect(self._toggle_log)
+        self.log_card.expansionChanged.connect(self._layout_logs)
         layout.addWidget(self.log_card)
         self._toggle_log()
 
@@ -2583,7 +2540,10 @@ class DashboardScreen(QWidget):
 
     def _toggle_log(self):
         self._log_collapsed = not self._log_collapsed
+        if self._log_collapsed and self.log_card.expanded:
+            self.log_card.expand.click()
         self.log_card.setVisible(not self._log_collapsed)
+        self.btn_log_open.setText("运行日志" if self._log_collapsed else "收起日志")
         self.btn_log_open.setToolTip("展开日志" if self._log_collapsed else "收起日志")
         self._unread_logs = 0
 
@@ -2660,6 +2620,10 @@ class DashboardScreen(QWidget):
         self._on_eta_reset()
         self._session_start_total = None
         self._hours_history.clear()
+        self.sparkline.set_data([])
+        self.central_ring.setValue(0)
+        self.online_ring.setValue(0)
+        self.progress_ring = self.central_ring
         self.lbl_session.setText("-- 学时")
         self.lbl_runtime.setText("00:00:00")
         self._worker_display_states.clear()
@@ -2674,6 +2638,8 @@ class DashboardScreen(QWidget):
         self.lbl_current_task.setElidedText("正在准备学习任务…")
         self.current_progress.setVisible(True)
         self.lbl_current_hint.setText("正在启动浏览器并读取课程列表")
+        self.btn_restart.hide()
+        self.btn_stop.show()
         self.btn_stop.setEnabled(True)
         self.current_progress.setValue(0)
         self.goal_progress.setValue(0)
@@ -2815,11 +2781,12 @@ class DashboardScreen(QWidget):
         self.table.setCellWidget(row, 4, self._status_capsule(text, kind))
 
     def _init_table(self, workers):
+        self.thread_count.setText(str(workers))
         self.table.setRowCount(workers)
         self._progress_bars = []
         self._progress_labels = []
         for i in range(workers):
-            self.table.setItem(i, 0, QTableWidgetItem(str(i + 1)))
+            self.table.setItem(i, 0, QTableWidgetItem(f"{i+1:02d}"))
             bar = RoundedGradientProgressBar()
             bar.setRange(0, 100)
             bar.setValue(0)
@@ -3409,14 +3376,14 @@ class DashboardScreen(QWidget):
     def _on_hours(self, data):
         import time as _time
         tokens = QApplication.instance().property("moisten_tokens")
-        central_color = getattr(tokens, "accent", "#3b82c4")
-        online_color = getattr(tokens, "success", "#2e9e5b")
+        central_color = getattr(tokens, "success", "#048e88")
+        online_color = getattr(tokens, "accent", "#1976e8")
         # 学时数值着色（集中主色 / 网络成功色），一眼可读
         self.lbl_central.setText(
             f'<span style="color:{central_color};"><b>{data.get("central", 0):.1f}</b> 学时</span>')
         self.lbl_online.setText(
             f'<span style="color:{online_color};"><b>{data.get("online", 0):.1f}</b> 学时</span>')
-        self.lbl_updated.setText(f"更新: {data.get('updated', '--')}")
+        self.lbl_updated.setText(f"同步于 {data.get('updated', '--')}")
 
         # 本次已学 + 学时趋势
         total = data.get("central", 0) + data.get("online", 0)
@@ -3458,7 +3425,14 @@ class DashboardScreen(QWidget):
         c_target = getattr(win, "cfg_central_abs_goal", 0) or (c_cur + c_goal if c_mode == "remain" else c_goal)
         o_target = getattr(win, "cfg_online_abs_goal", 0) or (o_cur + o_goal if o_mode == "remain" else o_goal)
 
-        # 没有目标
+        # Animate the active phase and update the other goal independently.
+        if hasattr(self, "central_ring"):
+            if (c_target > 0 and c_cur < c_target) or o_target <= 0:
+                self.progress_ring = self.central_ring
+                self.online_ring.setValue(o_cur / o_target * 100 if o_target > 0 else 0)
+            else:
+                self.progress_ring = self.online_ring
+                self.central_ring.setValue(c_cur / c_target * 100 if c_target > 0 else 0)
         if c_target <= 0 and o_target <= 0:
             self.progress_ring.setValue(0)
             self._animate_progress_bar(self.goal_progress, 0)
@@ -3777,7 +3751,8 @@ class DashboardScreen(QWidget):
         self._stop_worker_rotation()
         self._eta_timer.stop()
         self._runtime_timer.stop()
-        self.btn_stop.setEnabled(False)
+        self.btn_stop.hide()
+        self.btn_restart.show()
         self.lbl_session_state.setText("已完成" if not failed else "已完成 · 有失败")
         self.lbl_current_task.setElidedText("本次学习已结束")
         self.current_progress.setVisible(False)
@@ -4118,10 +4093,10 @@ class _BaseWindow(QMainWindow):
         self.navigationInterface = NavigationInterface(
             self, showMenuButton=False, showReturnButton=False, collapsible=False)
         self.navigationInterface.setObjectName("navRail")
-        self.navigationInterface.setExpandWidth(228)
+        self.navigationInterface.setExpandWidth(204)
         self.navigationInterface.expand()
         # 菜单项之间留出更明确的呼吸感，避免放大文字后侧栏显得拥挤。
-        self.navigationInterface.panel.topLayout.setSpacing(10)
+        self.navigationInterface.panel.topLayout.setSpacing(6)
         QApplication.instance().setProperty("moisten_navigation", self.navigationInterface)
         shell = QWidget(self)
         shell_layout = QHBoxLayout(shell)
@@ -4410,26 +4385,20 @@ class MainWindow(_BaseWindow):
             "brand", brand_widget, position=NavigationItemPosition.TOP)
 
         self.addSubInterface(self.screen_dashboard, FIF.HOME, "学习概览")
-        # 侧栏按设置使用顺序排列：账号 → 浏览器 → 学习方式 →
-        # 学习目标/手动学习 → 考试 → 外观。
-        self.addSubInterface(self.screen_account, FIF.PEOPLE, "账号登录")
-        self.addSubInterface(self.screen_runtime, FIF.SETTING, "运行与浏览器")
         self.addSubInterface(self.screen_mode, FIF.TILES, "学习方式")
         self.navigationInterface.addItem(
             "learning", FIF.FLAG, "学习目标",
             onClick=lambda: self._on_navigation("learning"),
             position=NavigationItemPosition.TOP,
         )
-        self.addSubInterface(self.screen_exam, FIF.CHECKBOX, "考试设置")
-        self.addSubInterface(self.screen_appearance, FIF.PALETTE, "外观设置")
-
-        # 官方导航项的点击信号负责更新当前页面状态；显式连接可避免不同
-        # QFluentWidgets 版本对 onClick 参数签名的差异。
-        for route_key in ("dashboard", "mode", "account", "runtime", "exam", "appearance"):
-            item = self.navigationInterface.panel.items[route_key].widget
-            item.clicked.connect(lambda _checked, key=route_key: self._on_navigation(key))
-        self.navigationInterface.panel.items["learning"].widget.clicked.connect(
-            lambda _checked: self._on_navigation("learning"))
+        self.navigationInterface.addSeparator()
+        self.addSubInterface(self.screen_account, FIF.PEOPLE, "账号与登录")
+        self.addSubInterface(self.screen_runtime, FIF.SETTING, "运行与浏览器")
+        self.addSubInterface(self.screen_exam, FIF.CHECKBOX, "考试答题")
+        self.addSubInterface(self.screen_appearance, FIF.PALETTE, "外观与更新")
+        self.navigationInterface.addItem(
+            "theme-shortcut", FIF.BRIGHTNESS, "切换明暗外观", selectable=False,
+            onClick=self._toggle_theme, position=NavigationItemPosition.BOTTOM)
 
         self._screen_index = 0
         self._main_pages = {
@@ -4443,6 +4412,10 @@ class MainWindow(_BaseWindow):
         }
         self.update_learning_navigation()
         self.set_navigation_visible(False)
+
+    def _toggle_theme(self):
+        combo = self.screen_appearance.combo_theme
+        combo.setCurrentIndex(combo.findData("light" if _is_dark_theme() else "dark"))
 
     def _on_navigation(self, key):
         if key == "learning":
@@ -4517,7 +4490,9 @@ class MainWindow(_BaseWindow):
 
         # 选择对应平台的下载链接
         if _plat.system() == "Windows":
-            url = download_urls.get("Windows", "")
+            url = download_urls.get("Windows-zip", "")
+            if not getattr(sys, "frozen", False) or not download_urls.get("Windows-sha256"):
+                url = ""
         else:
             # macOS 优先 .zip（免密替换），没有则退回 .pkg（需授权）
             url = (download_urls.get("macOS-zip")
@@ -4532,6 +4507,7 @@ class MainWindow(_BaseWindow):
         # 下载进度对话框（Fluent 风格）
         dlg = QDialog(self)
         style_moisten_dialog(dlg)
+        dlg.setWindowModality(Qt.WindowModal)
         dlg.setWindowTitle("正在更新")
         dlg.setMinimumWidth(400)
         dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
@@ -4568,29 +4544,20 @@ class MainWindow(_BaseWindow):
             apply = Signal(str)
             fail = Signal(str)
         _bridge = _UpdateBridge()
+        _bridge.apply.connect(dlg.accept)
         _bridge.apply.connect(self._apply_update)
         _bridge.fail.connect(lambda err: InfoBar.error("更新失败", err, parent=self, position=InfoBarPosition.TOP))
 
         def do_download():
+            import shutil
+            download_dir = None
             import tempfile as _tf
             import time as _tm
             from PySide6.QtCore import QMetaObject, Q_ARG
             try:
                 filename = url.split("/")[-1]
-                # Windows 同目录更新：优先下载到 exe 所在目录（可直接启动新版本，
-                # 无需临时目录 + bat 覆盖正在运行的 exe）；目录不可写则退回临时目录
-                download_path = os.path.join(_tf.gettempdir(), filename)
-                current = sys.executable
-                if sys.platform == "win32" and current.lower().endswith(".exe"):
-                    install_dir = os.path.dirname(os.path.abspath(current))
-                    try:
-                        probe = os.path.join(install_dir, ".moisten_write_test")
-                        with open(probe, "w") as f:
-                            f.write("")
-                        os.remove(probe)
-                        download_path = os.path.join(install_dir, "Moisten.new.exe")
-                    except Exception:
-                        pass  # 目录不可写（如 Program Files），退回临时目录+bat方案
+                download_dir = _tf.mkdtemp(prefix="Moisten-")
+                download_path = os.path.join(download_dir, filename)
 
                 # 候选下载源：gh-proxy 加速节点优先（国内直连 GitHub 经常超时），
                 # 加速不通再退回直连；先 HEAD 探测一次，避免在死节点上空等超时
@@ -4616,7 +4583,6 @@ class MainWindow(_BaseWindow):
                                 with open(download_path, "wb") as f:
                                     while True:
                                         if cancel_flag[0]:
-                                            os.remove(download_path)
                                             return
                                         chunk = resp.read(8192)
                                         if not chunk:
@@ -4673,13 +4639,26 @@ class MainWindow(_BaseWindow):
 
                 QMetaObject.invokeMethod(lbl_status, "setText", Qt.QueuedConnection, Q_ARG(str, "下载完成，正在安装..."))
                 QMetaObject.invokeMethod(progress_bar, "setValue", Qt.QueuedConnection, Q_ARG(int, 100))
+                if cancel_flag[0]:
+                    return
+                if sys.platform == "win32":
+                    download_path = stage_update(download_path, sys.executable,
+                                                 download_urls["Windows-version"],
+                                                 download_urls["Windows-sha256"])
+                    if cancel_flag[0]:
+                        shutil.rmtree(os.path.dirname(os.path.dirname(download_path)), ignore_errors=True)
+                        return
                 download_done[0] = True  # 完成后再关闭对话框不会触发取消
                 _bridge.apply.emit(download_path)
 
             except Exception as e:
                 QMetaObject.invokeMethod(dlg, "reject", Qt.QueuedConnection)
                 # 经信号切回 GUI 线程弹提示（下载线程不允许创建 Qt 控件）
-                _bridge.fail.emit(str(e))
+                if not cancel_flag[0]:
+                    _bridge.fail.emit(str(e))
+            finally:
+                if download_dir and (not download_done[0] or sys.platform == "win32"):
+                    shutil.rmtree(download_dir, ignore_errors=True)
 
         btn_cancel.clicked.connect(lambda: (cancel_flag.__setitem__(0, True), dlg.reject()))
         dlg.show()
@@ -4768,55 +4747,15 @@ class MainWindow(_BaseWindow):
             return
         current = sys.executable
 
-        if _plat.system() == "Windows" and current.lower().endswith(".exe"):
-            same_dir = (os.path.dirname(os.path.abspath(download_path))
-                        == os.path.dirname(os.path.abspath(current)))
-            if same_dir:
-                # 同目录更新（推荐）：直接启动新 exe，由新实例启动时删除旧版并改回规范名，
-                # 完全绕开"覆盖正在运行的 exe"与临时目录替换问题
-                try:
-                    subprocess.Popen(
-                        [download_path, "--post-update-old", current],
-                        cwd=os.path.dirname(os.path.abspath(current)),
-                        creationflags=0x08000000,
-                    )
-                except Exception as exc:
-                    self._update_in_progress = False
-                    InfoBar.error("更新失败", str(exc)[:180], parent=self, position=InfoBarPosition.TOP)
-                    return
-                InfoBar.success("更新中", "程序将自动重启", parent=self, position=InfoBarPosition.TOP)
-                self._quitting_for_update = True
-                QTimer.singleShot(300, QApplication.instance().quit)
-                return
-
-            # 兜底（安装目录不可写）：bat 等主程序退出 → 备份旧版 → 替换 → 重启
-            bat_path = os.path.join(tempfile.gettempdir(), "moisten_update.bat")
-            with open(bat_path, "w") as f:
-                f.write(f"""@echo off
-echo 正在更新...
-:wait
-tasklist /fi "PID eq {os.getpid()}" | find "{os.getpid()}" >nul
-if not errorlevel 1 (
-    timeout /t 1 /nobreak >nul
-    goto wait
-)
-copy /y "{current}" "{current}.bak" >nul 2>&1
-copy /y "{download_path}" "{current}" >nul
-del "{download_path}" >nul
-start "" "{current}"
-del "%~f0"
-""")
-            # 启动bat脚本，退出自己
+        if _plat.system() == "Windows":
             try:
-                subprocess.Popen(["cmd", "/c", bat_path], creationflags=0x08000000)
+                schedule_update(current, download_path)
             except Exception as exc:
                 self._update_in_progress = False
                 InfoBar.error("更新失败", str(exc)[:180], parent=self, position=InfoBarPosition.TOP)
                 return
-            InfoBar.success("更新中", "程序将自动重启", parent=self, position=InfoBarPosition.TOP)
             self._quitting_for_update = True
-            QTimer.singleShot(500, QApplication.instance().quit)
-
+            QTimer.singleShot(300, QApplication.instance().quit)
         elif _plat.system() == "Darwin":
             self._launch_macos_update(download_path)
         else:
@@ -5078,70 +5017,9 @@ def _get_resource_path(filename):
     return candidates[0] if candidates else filename
 
 
-def _updated_exe_name(old_path: str) -> str:
-    """根据旧文件名与新版本号，计算更新后的文件名（保留用户命名风格）。
-
-    - 旧文件带版本号（如 Moisten-1.7.5-Windows.exe）→ 版本号换成新版本
-      （Moisten-1.7.6-Windows.exe），文件名与真实版本一致，不再出现"新版旧名"
-    - 旧文件无版本号（如 Moisten.exe）→ 保持原名，快捷方式不失效
-    """
-    base = os.path.basename(old_path)
-    m = re.match(r"^(.*?)-(\d+\.\d+\.\d+)(.*?)(\.\w+)$", base)
-    if m:
-        prefix, _old_ver, middle, ext = m.groups()
-        return f"{prefix}-{CURRENT_VERSION}{middle}{ext}"
-    return base
-
-
-def _handle_self_update():
-    """新版本启动时清理旧版（Windows 同目录更新方案）。
-
-    旧版启动新 exe（Moisten.new.exe --post-update-old <旧exe路径>）后退出；
-    新实例在启动时等待旧进程释放文件锁 → 删除旧 exe → 把自己改回规范名，
-    之后快捷方式/下次启动仍指向 Moisten.exe。
-    """
-    try:
-        if "--post-update-old" not in sys.argv:
-            return
-        i = sys.argv.index("--post-update-old")
-        if i + 1 >= len(sys.argv):
-            return
-        old_path = os.path.abspath(sys.argv[i + 1])
-        del sys.argv[i:i + 2]  # 从 argv 移除，避免传给 Qt
-        current = os.path.abspath(sys.executable)
-        if old_path == current or not old_path.lower().endswith(".exe"):
-            return
-
-        def _cleanup():
-            import time as _t
-            # 目标文件名：旧名带版本号则换新版本号，否则保持原名
-            target = os.path.join(os.path.dirname(old_path), _updated_exe_name(old_path))
-            for _ in range(60):  # 最多等 60 秒（旧进程约 300ms 后退出）
-                try:
-                    # 对无版本号的 Moisten.exe，target 正是旧文件路径，也必须先
-                    # 删除旧版；否则 Windows 的 os.rename 不会覆盖它，重试 60 秒仍失败。
-                    if os.path.exists(old_path):
-                        os.remove(old_path)  # 旧进程退出后解锁；占用时下一轮重试
-                    # 把自己改名为目标名；若上次更新留下同名文件，也能覆盖。
-                    if os.path.abspath(target) != current:
-                        os.replace(current, target)
-                    return
-                except OSError:
-                    _t.sleep(1)
-                except Exception:
-                    return
-
-        # 更新前旧进程已经完成浏览器清理，这里同步完成文件替换，
-        # 避免新版本 GUI 和后台重命名线程同时运行。
-        _cleanup()
-    except Exception:
-        pass
-
-
 def main():
     # 打包为 windowed 模式（-w）时没有控制台，启动期致命错误必须弹窗可见
     try:
-        _handle_self_update()
         _main()
     except Exception as e:
         if sys.argv[1:] == ["--check-ui"]:

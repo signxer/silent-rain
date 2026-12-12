@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -155,6 +156,7 @@ final class UpdateInstaller: ObservableObject {
     @Published private(set) var progress: Double = 0
     @Published private(set) var status: String = ""
     @Published private(set) var failed: String?
+    @Published private(set) var failureID = 0
 
     private var observation: NSKeyValueObservation?
 
@@ -166,33 +168,58 @@ final class UpdateInstaller: ObservableObject {
         return URL(string: url)
     }
 
-    func install(from url: String, expectedVersion: String) {
-        guard let link = Self.nativeArchive(url, version: expectedVersion),
-              Bundle.main.bundleIdentifier == "com.moisten.native" else {
-            failed = "请从原生 Moisten.app 安装更新"
+    func install(from url: String, expectedVersion: String, digest: String, size: Int) {
+        failed = nil
+        progress = 0
+        status = ""
+        let app = Bundle.main.bundleURL
+        guard Self.isWritableInstallation(app) else {
+            fail("当前位置不可更新。请退出应用，将 Moisten 拖到「应用程序」或个人应用程序文件夹后再试。")
             return
         }
-        let currentApp = Bundle.main.bundleURL
-        status = "正在下载…"
-        progress = 0
-        failed = nil
+        guard let link = Self.nativeArchive(url, version: expectedVersion),
+              Bundle.main.bundleIdentifier == "com.moisten.native" else {
+            fail("请从原生 Moisten.app 安装更新")
+            return
+        }
+        download(link, version: expectedVersion, digest: digest, size: size, retry: true)
+    }
 
-        let task = URLSession.shared.downloadTask(with: link) { [weak self] temp, response, error in
+    nonisolated static func isWritableInstallation(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey, .isSymbolicLinkKey])
+        return values?.volumeIsReadOnly == false && values?.isSymbolicLink == false
+            && !url.pathComponents.contains("AppTranslocation")
+            && FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+    }
+
+    private func download(_ link: URL, version: String, digest: String, size: Int, retry: Bool) {
+        let app = Bundle.main.bundleURL
+        status = retry ? "正在下载…" : "正在重试下载…"
+        progress = 0
+        let request = URLRequest(url: link, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+        let task = URLSession.shared.downloadTask(with: request) { [weak self] temp, response, error in
             guard let self else { return }
-            guard error == nil, let temp,
-                  let response = response as? HTTPURLResponse, response.statusCode == 200 else {
-                let reason = error?.localizedDescription ?? "服务器没有返回更新包"
-                DispatchQueue.main.async { self.fail("下载失败：\(reason)") }
+            guard error == nil, let temp, let http = response as? HTTPURLResponse,
+                  http.statusCode == 200, http.url?.scheme == "https" else {
+                let reason = NativeRelease.diagnostic(error, response: response, url: link)
+                DispatchQueue.main.async {
+                    if retry {
+                        self.download(link, version: version, digest: digest, size: size, retry: false)
+                    } else {
+                        self.fail("下载失败：\(reason)")
+                    }
+                }
                 return
             }
             DispatchQueue.main.async { self.status = "正在验证更新包…" }
             do {
-                try self.replaceApp(at: currentApp, with: temp, expectedVersion: expectedVersion)
+                try Self.verifyArchive(temp, digest: digest, size: size)
+                try Self.replaceApp(at: app, with: temp, expectedVersion: version)
                 DispatchQueue.main.async {
                     self.observation = nil
                     self.progress = 1
-                    self.status = "安装完成"
-                    self.relaunchApp(currentApp)
+                    self.status = "安装完成，正在重新启动…"
+                    NSApplication.shared.terminate(nil)
                 }
             } catch {
                 DispatchQueue.main.async { self.fail(error.localizedDescription) }
@@ -201,7 +228,7 @@ final class UpdateInstaller: ObservableObject {
         observation = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] _, change in
             guard let fraction = change.newValue else { return }
             DispatchQueue.main.async {
-                if self?.status == "正在下载…" {
+                if self?.status.contains("下载") == true {
                     self?.progress = min(0.9, max(0, fraction * 0.9))
                 }
             }
@@ -209,17 +236,26 @@ final class UpdateInstaller: ObservableObject {
         task.resume()
     }
 
+    nonisolated static func verifyArchive(_ file: URL, digest: String, size: Int) throws {
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard size > 0, data.count == size,
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest else {
+            throw EngineClient.RPCError(message: "文件大小或 SHA-256 校验失败，原有应用未更改。请重新下载。")
+        }
+    }
+
     private func fail(_ message: String) {
         observation = nil
         failed = message
+        failureID += 1
     }
 
-    private nonisolated func replaceApp(at currentApp: URL, with archive: URL,
-                                        expectedVersion: String) throws {
+    nonisolated static func replaceApp(at currentApp: URL, with archive: URL,
+                                       expectedVersion: String,
+                                       relaunch: (URL) throws -> Void = scheduleRelaunch) throws {
         let fm = FileManager.default
         let work = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
                               appropriateFor: currentApp, create: true)
-        let backup = work.appendingPathComponent("backup.app")
         var retainBackup = false
         defer { if !retainBackup { try? fm.removeItem(at: work) } }
 
@@ -237,21 +273,31 @@ final class UpdateInstaller: ObservableObject {
         }
         try runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
 
-        try fm.moveItem(at: currentApp, to: backup)
+        // Swap on the same volume. There is no interval with a missing Moisten.app.
+        try exchange(currentApp, newApp)
         do {
-            try fm.moveItem(at: newApp, to: currentApp)
+            try relaunch(currentApp)
         } catch {
             do {
-                try fm.moveItem(at: backup, to: currentApp)
+                try exchange(currentApp, newApp)
             } catch {
                 retainBackup = true
-                throw EngineClient.RPCError(message: "还原失败。原有应用保存在 \(backup.path)")
+                throw EngineClient.RPCError(message: "还原失败。原有应用保存在 \(newApp.path)")
             }
             throw error
         }
     }
 
-    private nonisolated func runProcess(_ path: String, _ args: [String]) throws {
+    private nonisolated static func exchange(_ installed: URL, _ backup: URL) throws {
+        let result = installed.withUnsafeFileSystemRepresentation { a in
+            backup.withUnsafeFileSystemRepresentation { b in
+                renamex_np(a, b, UInt32(RENAME_SWAP))
+            }
+        }
+        if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    private nonisolated static func runProcess(_ path: String, _ args: [String]) throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
@@ -263,24 +309,23 @@ final class UpdateInstaller: ObservableObject {
         }
     }
 
-    private func relaunchApp(_ app: URL) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = ["-n", app.path]
-        p.terminationHandler = { [weak self] process in
-            DispatchQueue.main.async {
-                if process.terminationStatus == 0 {
-                    NSApplication.shared.terminate(nil)
-                } else {
-                    self?.fail("更新已安装，请重新打开润物")
-                }
-            }
-        }
-        do {
-            try p.run()
-        } catch {
-            fail("更新已安装，请重新打开润物")
-        }
+    private nonisolated static func scheduleRelaunch(_ app: URL) throws {
+        // LaunchServices can otherwise give focus back to the instance that is quitting.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", """
+            count=0
+            while kill -0 "$1" 2>/dev/null; do
+                [ "$count" -lt 150 ] || exit 1
+                sleep 1
+                count=$((count+1))
+            done
+            exec /usr/bin/open "$2"
+            """, "Moisten", String(ProcessInfo.processInfo.processIdentifier), app.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
     }
 }
 
@@ -290,23 +335,23 @@ struct UpdateInfo {
     var latest: String = ""
     var needsUpdate: Bool = false
     var notes: String = ""
-    var assets: [(name: String, url: String)] = []
+    var digest = ""
+    var size = 0
+    var preferredDownloadURL: String?
 
     init(from dict: [String: Any]) {
         current = dict["current"] as? String ?? ""
         latest = dict["latest"] as? String ?? ""
         needsUpdate = dict["needs_update"] as? Bool ?? false
         notes = dict["notes"] as? String ?? ""
-        if let list = dict["assets"] as? [[String: Any]] {
-            assets = list.compactMap { a in
-                guard let n = a["name"] as? String, let u = a["url"] as? String
-                else { return nil }
-                return (n, u)
-            }
+        if let list = dict["assets"] as? [[String: Any]],
+           let zip = list.first(where: { $0["name"] as? String == "macOS-zip" }),
+           let url = zip["url"] as? String, let sha = zip["sha256"] as? String,
+           let bytes = zip["size"] as? Int, bytes > 0, sha.count == 64,
+           UpdateInstaller.nativeArchive(url, version: latest) != nil {
+            preferredDownloadURL = url
+            digest = sha
+            size = bytes
         }
-    }
-
-    var preferredDownloadURL: String? {
-        assets.first(where: { $0.name == "macOS-zip" })?.url
     }
 }

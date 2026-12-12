@@ -282,7 +282,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var prompts: [LearningPrompt] = []
     @Published private(set) var startedAt: Date?
     @Published private(set) var endedAt: Date?
-    @Published private(set) var version = "—"
+    @Published private(set) var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     @Published private(set) var checkingUpdate = false
     @Published private(set) var update: UpdateInfo?
     @Published private(set) var updateError: String?
@@ -491,17 +491,23 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func checkForUpdate() async {
-        guard !checkingUpdate, connected else { return }
+        guard !checkingUpdate, !installationRequested, version != "—" else { return }
         checkingUpdate = true
         updateError = nil
         defer { checkingUpdate = false }
         do {
-            update = UpdateInfo(from: try await engine.request("update.check", [
-                "channel": "native", "current": version,
-            ], timeout: 35))
+            update = try await NativeRelease.check(current: version)
         } catch {
-            update = nil
-            updateError = error.localizedDescription
+            // Some networks filter URLSession and the system curl backend differently.
+            let reason = error.localizedDescription
+            if connected, let result = try? await engine.request("update.check", [
+                "channel": "native", "current": version,
+            ], timeout: 18) {
+                update = UpdateInfo(from: result)
+            } else {
+                update = nil
+                updateError = reason
+            }
         }
     }
 

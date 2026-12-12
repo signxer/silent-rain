@@ -12,12 +12,9 @@ def manifest(directory, version, notes):
     assets = []
     checksums = []
     for channel, suffix in (
-        ("Windows", "Windows.exe"),
+        ("Windows-zip", "Windows.zip"),
         ("native-macOS-dmg", "native-macOS.dmg"),
         ("native-macOS-zip", "native-macOS.zip"),
-        ("macOS", "macOS.pkg"),
-        ("macOS-dmg", "macOS.dmg"),
-        ("macOS-zip", "macOS.zip"),
     ):
         filename = f"Moisten-{version}-{suffix}"
         path, = directory.glob(f"*/{filename}")

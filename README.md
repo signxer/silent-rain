@@ -61,11 +61,15 @@ Moisten 使用蓝青渐变、轻量卡片和清晰的信息层级，适配浅色
 
 主下载按钮使用 GitHub 直连，下载选项中另提供 gh-proxy 镜像。可用该版本的 SHA256SUMS.txt 校验文件。安装包内置运行环境，首次使用内置浏览器时按需下载 Chromium。
 
+#### Windows 安装
+
+下载 Windows.zip 并完整解压。双击 Moisten 目录中的 Moisten.exe，保留同级 _internal 文件夹。旧单文件版首次升级请手动下载。此后启动直接使用已解压的运行库。
+
 #### macOS 安装
 
-Apple 芯片 Mac 在 macOS 26 及以上可使用 [SwiftUI 原生版](native/README.md)。打开文件名含 `-native-macOS.dmg` 的安装盘，将 Moisten 拖入右侧的「应用程序」文件夹。使用 Qt 兼容版请选不含 native 的 DMG 或 PKG。两个版本的应用名相同，安装前请退出原应用。
+自 v2.6.0 起仅发布 [SwiftUI 原生版](native/README.md)，支持 Apple 芯片和 macOS 26 及以上。先退出旧版，再打开原生 DMG，把 Moisten 拖到「应用程序」并从那里启动。兼容版用户和 v2.4.41 或更早的原生版用户请手动安装本次更新。
 
-旧版 SwiftUI 用户请退出应用，手动安装文件名含 native 的 DMG。从 v2.5.0 起，原生版和 Qt 版分别更新。 Mac 应用采用临时签名，尚未经过 Apple Developer ID 签名与公证。系统可能提示无法验证开发者。
+Mac 应用使用临时签名，尚未经过 Apple Developer ID 签名与公证。系统可能提示无法验证开发者。
 
 ### 从源码运行
 

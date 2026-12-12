@@ -169,30 +169,20 @@ class MacOSIconConflictTests(unittest.TestCase):
         self.assertGreaterEqual(ratio_h, 0.75)
 
 
-class MacOSOnedirPackagingTests(unittest.TestCase):
-    """macOS 必须用 onedir(-D) 打包，否则每次启动都要解压 78MB 导致很慢。"""
+class OnedirPackagingTests(unittest.TestCase):
+    def test_windows_directory_has_runtime_and_both_icons(self):
+        from pathlib import Path
+        text = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        self.assertIn("pyinstaller -D -w --icon=icon.ico", text)
+        self.assertIn('icon-dark.png;.', text)
+        self.assertIn('icon.png;.', text)
+        self.assertIn('Windows.zip', text)
+        self.assertNotIn('pyinstaller -F', text)
 
-    def _workflow(self):
-        import os
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), ".github", "workflows", "build.yml")
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-
-    def test_macos_uses_onedir_not_onefile(self):
-        text = self._workflow()
-        # macOS 构建那行必须是 -D
-        import re
-        m = re.search(r"pyinstaller\s+(-\S+)\s+-w\s+--icon=icon\.icns", text)
-        self.assertIsNotNone(m, "未找到 macOS 的 pyinstaller 命令")
-        self.assertEqual(m.group(1), "-D",
-                         "macOS 应用 -D(onedir)：-F(onefile) 每次启动都要解压，很慢")
-
-    def test_windows_still_onefile(self):
-        """Windows 保持 -F（单 exe 便于分发）。"""
-        text = self._workflow()
-        self.assertIn("pyinstaller -F -w --icon=icon.ico", text)
-
-    def test_package_uses_pyinstaller_app_when_present(self):
-        text = self._workflow()
-        self.assertIn("dist/Moisten.app", text)
+    def test_only_swiftui_mac_with_directory_engine(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn('--onedir', (root / "native/Engine/build_engine.sh").read_text(encoding="utf-8"))
+        workflow = (root / ".github/workflows/build-native.yml").read_text(encoding="utf-8")
+        self.assertIn('ditto native/Engine/dist/MoistenEngine', workflow)
+        self.assertNotIn('gui.py', workflow)

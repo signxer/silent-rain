@@ -21,8 +21,7 @@ class DesktopReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "packages"
             folder.mkdir()
-            for suffix in ("Windows.exe", "native-macOS.dmg", "native-macOS.zip",
-                           "macOS.pkg", "macOS.dmg", "macOS.zip"):
+            for suffix in ("Windows.zip", "native-macOS.dmg", "native-macOS.zip"):
                 path = folder / ("Moisten-2.5.0-" + suffix)
                 path.write_bytes(b"example")
             path.write_bytes(b"")

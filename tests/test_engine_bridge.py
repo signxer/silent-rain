@@ -553,11 +553,11 @@ class NativeLearningRunTests(unittest.TestCase):
         bridge = engine_bridge.EngineBridge(stdout=io.StringIO())
         releases = [
             {"tag_name": "v2.6.0", "assets": [{"name": "Moisten-2.6.0-macOS.zip"}]},
-            {"tag_name": "v2.5.0", "assets": [{"name": "Moisten-2.5.0-native-macOS.zip"}]},
+            {"tag_name": "v2.5.0", "assets": [{"name": "Moisten-2.5.0-native-macOS.zip", "size": 42, "digest": "sha256:" + "a"*64}]},
         ]
         with patch.object(bridge, "_curl_json", return_value=releases) as fetch:
             update = bridge._m_native_update("2.4.41")
-        fetch.assert_called_once_with("https://api.github.com/repos/signxer/Moisten/releases?per_page=100")
+        fetch.assert_any_call("https://api.github.com/repos/signxer/Moisten/releases?per_page=10")
         self.assertEqual(update["latest"], "2.5.0")
         self.assertEqual(update["assets"][0]["url"],
                          "https://github.com/signxer/Moisten/releases/download/v2.5.0/Moisten-2.5.0-native-macOS.zip")
@@ -567,12 +567,28 @@ class NativeLearningRunTests(unittest.TestCase):
         releases = [
             {"tag_name": "v99.0.0", "assets": []},
             {"tag_name": "native-v9.0.0", "assets": []},
-            {"tag_name": "native-v3.0.0", "assets": [{"name": "Moisten-3.0.0-native-macOS.zip"}]},
+            {"tag_name": "native-v3.0.0", "assets": [{"name": "Moisten-3.0.0-native-macOS.zip", "size": 42, "digest": "sha256:" + "a"*64}]},
         ]
         with patch.object(bridge, "_curl_json", return_value=releases):
             update = bridge._m_update_check({"channel": "native", "current": "2.4.41"})
         self.assertTrue(update["needs_update"])
         self.assertIn("/native-v3.0.0/", update["assets"][0]["url"])
+
+
+    def test_native_pages_fallback_checks_integrity(self):
+        bridge = engine_bridge.EngineBridge(stdout=io.StringIO())
+        asset = {"name": "native-macOS-zip", "file": "Moisten-2.6.0-native-macOS.zip",
+                 "size": 987, "sha256": "b" * 64}
+        def fetch(url):
+            return {"tag": "v2.6.0", "assets": [asset]} if "github.io/" in url else None
+        with patch.object(bridge, "_curl_json", side_effect=fetch):
+            result = bridge._m_native_update("2.5.0")
+            self.assertTrue(result["needs_update"])
+            self.assertEqual(result["assets"][0]["sha256"], asset["sha256"])
+            self.assertFalse(bridge._m_native_update("2.6.0")["needs_update"])
+            asset["sha256"] = ""
+            with self.assertRaises(RuntimeError):
+                bridge._m_native_update("2.5.0")
 
 
 class NativeSelfUpdateTests(unittest.TestCase):
@@ -600,7 +616,8 @@ class NativeSelfUpdateTests(unittest.TestCase):
         """替换失败必须回滚，否则用户会失去应用。"""
         src = self._src()
         self.assertIn("backup", src)
-        self.assertIn("moveItem(at: backup", src)
+        self.assertEqual(src.count("try exchange(currentApp, newApp)"), 2)
+        self.assertIn("RENAME_SWAP", src)
 
     def test_relaunches_after_update(self):
         self.assertIn("/usr/bin/open", self._src())

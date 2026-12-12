@@ -893,7 +893,7 @@ class EngineBridge:
 
     # ── 更新检查 ──────────────────────────────────────────
     RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
-    NATIVE_RELEASES_URL = "https://api.github.com/repos/signxer/Moisten/releases?per_page=100"
+    NATIVE_RELEASES_URL = "https://api.github.com/repos/signxer/Moisten/releases?per_page=10"
     GH_PROXY_PREFIXES = ("https://v4.gh-proxy.org/", "https://gh-proxy.org/")
 
     @staticmethod
@@ -931,7 +931,8 @@ class EngineBridge:
         import subprocess
         try:
             proc = subprocess.run(
-                ["curl", "-fsSL", "--max-time", "10", "-A", "Moisten", url],
+                ["/usr/bin/curl", "-q", "-fsSL", "--max-time", "10", "--proto", "=https",
+                 "-H", "Cache-Control: no-cache", "-A", "Moisten", url],
                 capture_output=True, text=True, timeout=15)
         except Exception:
             return None
@@ -946,30 +947,42 @@ class EngineBridge:
         return self._m_version({}).get("version", "dev")
 
     def _m_native_update(self, current):
-        releases = self._curl_json(self.NATIVE_RELEASES_URL)
-        if not isinstance(releases, list):
-            raise RuntimeError("无法检查原生版更新，请稍后重试")
+        """Resolve the newest complete native ZIP, even if one GitHub endpoint is stale."""
+        from concurrent.futures import ThreadPoolExecutor
+
         candidates = []
-        for release in releases:
+        endpoints = (self.RELEASES_JSON_URL, "https://signxer.github.io/Moisten/releases.json",
+                     self.NATIVE_RELEASES_URL)
+        with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
+            manifest, pages, releases = pool.map(self._curl_json, endpoints)
+        for source in (manifest, pages):
+            if not isinstance(source, dict) or not isinstance(source.get("assets"), list):
+                continue
+            for asset in source["assets"]:
+                if isinstance(asset, dict) and asset.get("name") == "native-macOS-zip":
+                    candidates.append((source.get("tag"), source.get("notes"), asset.get("file"),
+                                       asset.get("sha256"), asset.get("size")))
+        for release in releases if isinstance(releases, list) else ():
             if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
                 continue
-            tag = str(release.get("tag_name", ""))
-            match = re.fullmatch(r"(?:native-)?v(\d+(?:\.\d+){1,2})", tag)
-            if not match:
+            for asset in release.get("assets") or []:
+                if isinstance(asset, dict) and asset.get("state", "uploaded") == "uploaded":
+                    candidates.append((release.get("tag_name"), release.get("body"), asset.get("name"),
+                                       str(asset.get("digest")).removeprefix("sha256:"), asset.get("size")))
+
+        for tag, notes, filename, digest, size in sorted(
+                candidates, key=lambda item: self._ver_tuple(str(item[0]).split("v")[-1]), reverse=True):
+            match = re.fullmatch(r"(?:native-)?v(\d+(?:\.\d+){1,2})", str(tag))
+            if not match or filename != f"Moisten-{match.group(1)}-native-macOS.zip":
+                continue
+            if not isinstance(size, int) or size <= 0 or not re.fullmatch("[a-f0-9]{64}", str(digest)):
                 continue
             version = match.group(1)
-            filename = f"Moisten-{version}-native-macOS.zip"
-            for asset in release.get("assets") or []:
-                if isinstance(asset, dict) and asset.get("name") == filename and asset.get("size", 1):
-                    url = f"https://github.com/signxer/Moisten/releases/download/{tag}/{filename}"
-                    candidates.append((version, release.get("body") or "", url))
-                    break
-        if not candidates:
-            return {"current": current, "latest": current, "needs_update": False, "assets": []}
-        latest, notes, url = max(candidates, key=lambda item: self._ver_tuple(item[0]))
-        return {"current": current, "latest": latest, "notes": notes,
-                "needs_update": self._ver_tuple(latest) > self._ver_tuple(current),
-                "assets": [{"name": "macOS-zip", "url": url}]}
+            url = f"https://github.com/signxer/Moisten/releases/download/{tag}/{filename}"
+            return {"current": current, "latest": version, "notes": notes or "",
+                    "needs_update": self._ver_tuple(version) > self._ver_tuple(current),
+                    "assets": [{"name": "macOS-zip", "url": url, "sha256": digest, "size": size}]}
+        raise RuntimeError("未获取到可验证的原生更新包，请重试或前往下载页")
 
     def _m_update_check(self, params):
         """检查更新。
