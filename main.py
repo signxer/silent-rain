@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import asyncio
+from course_hours import CARD_CREDITS, DETAIL_CREDITS, course_hours
 import json
 import inspect
 import os
@@ -1250,6 +1251,7 @@ class AutoLearner:
         self.study_hours = 0.0
         self.target_hours = 0.0
         self.tags_to_learn = []
+        self.course_counter = None
         self.study_goal = 0.0  # 学习目标学时
         self.goal_type = 'central'  # 目标类型: central=集中培训 online=网络自学
         self.last_stats = (0, 0)  # 最近一次学习任务的 (成功数, 失败数)，供 GUI 显示
@@ -5738,7 +5740,13 @@ class AutoLearner:
                     title = ""
                     href = ""
                 if title:
-                    cards_data.append({"title": title, "href": href, "index": i})
+                    credit = None
+                    if self.course_counter is not None:
+                        try:
+                            credit = await cards.nth(i).evaluate(CARD_CREDITS)
+                        except Exception:
+                            pass  # The detail page can supply missing credits.
+                    cards_data.append({"title": title, "href": href, "index": i, "hours": credit})
 
             # 同一逻辑页码的同一批卡片只算一次：先记下该页码采到的指纹。
             # 翻页本身已由 _advance_online_course_page_state 校验，这里不再
@@ -5761,7 +5769,7 @@ class AutoLearner:
                 if (href and href in done_keys) or (not href and title[:60] in done_titles):
                     continue
                 course_queue.put_nowait({"page": page_num, "title": title[:60],
-                                         "href": href, "key": course_key})
+                                         "href": href, "key": course_key, "hours": item["hours"]})
                 added += 1
             if added:
                 pool_changed.set()
@@ -5980,6 +5988,12 @@ class AutoLearner:
                                 cp = await self._open_online_course_from_list(wp, list_url, task, wid)
                             debug(f"[线程{wid+1}] phase=course_page_ready; {_page_debug_state(cp)}")
                         # 3) 详情页先进入播放器；不能在信息页反复刷新找视频。
+                        if (self.course_counter is not None and not task.get("playlist_child")
+                                and course_hours(task.get("hours")) is None):
+                            try:
+                                task["hours"] = await cp.evaluate(DETAIL_CREDITS)
+                            except Exception:
+                                pass
                         phase = "enter_player"
                         play_page = await self._enter_online_course_player(cp, wid)
                         if play_page is None:
@@ -5991,6 +6005,11 @@ class AutoLearner:
                         if not task.get("playlist_child"):
                             child_tasks = await self._collect_online_playlist_tasks(play_page, task, done_keys)
                             if child_tasks is not None:
+                                if self.course_counter is not None and child_tasks:
+                                    group = {"key": ckey, "hours": task.get("hours"), "learned": False,
+                                             "pending": {child["key"] for child in child_tasks}}
+                                    for child in child_tasks:
+                                        child["credit_group"] = group
                                 for child in child_tasks:
                                     course_queue.put_nowait(child)
                                 expanded_count = len(child_tasks)
@@ -6068,8 +6087,15 @@ class AutoLearner:
                 else:
                     fail_count[0] += 1
 
-                # 5) 完成一门课后检查目标（O1 节流：60s TTL 缓存合并并发查询）
-                if self.study_goal > 0:
+                if self.course_counter is not None:
+                    if done_ok and await self.course_counter.complete(
+                            self, ckey, task.get("hours"), wp, skipped=already_complete,
+                            group=task.get("credit_group")):
+                        goal_reached.set()
+                        _progress({"wid": wid, "course": ctitle[:40], "progress": "100%", "eta": "-",
+                                   "status": "目标达成"})
+                        raise GoalReached()
+                elif self.study_goal > 0:
                     try:
                         _progress({"wid": wid, "course": ctitle[:40], "progress": "100%", "eta": "-",
                                    "status": "更新学时"})
@@ -6138,8 +6164,10 @@ class AutoLearner:
         这时不能一律判成不可学（原来 action 为空直接 False，整张表会被过滤光），
         改看进度：读到 100% 才算学完。
         """
+        if _progress_completed(progress):
+            return False
         if not action:
-            return not _progress_completed(progress)
+            return True
         # 跳过0学时课程
         try:
             h = float(hours) if hours else -1
@@ -6352,7 +6380,7 @@ class AutoLearner:
                                     if not title or len(title) <= 3:
                                         continue
                                     progress_val = item.get("progress", 0)
-                                    hours_val = item.get("hours", 0)
+                                    hours_val = item.get("hours", "")
                                     detail_url = item.get("kngDetailUrl", "")
                                     course_id = item.get("knowledgeId", item.get("id", ""))
                                     courses.append({
@@ -6746,6 +6774,8 @@ class AutoLearner:
                             debug(f"[工作线程 {w_id+1}] 采集回调异常: {e}")
                     break
 
+                if self.course_counter is not None and self.course_counter.reached(self):
+                    break
                 title = course['title'][:40]
                 ws_url = f"https://u.ccb.com/workshop/#/myworkshop/detail?id={ws_id}"
                 # 记录当前任务（供心跳超时重试）
@@ -6826,6 +6856,11 @@ class AutoLearner:
                                 report_items()
                             continue
 
+                    if self.course_counter is not None and course_hours(course.get("hours")) is None:
+                        try:
+                            course["hours"] = await course_page.evaluate(DETAIL_CREDITS)
+                        except Exception:
+                            pass
                     # 3) 找学习按钮
                     update_status(w_id, status="查找按钮")
                     found_btn = False
@@ -6901,9 +6936,12 @@ class AutoLearner:
                         if log_callback:
                             log_callback(f"[线程{w_id+1}] 完成: {title}", "green")
 
-                    # 7) 完成一门课后检查目标（O1 节流：仅在需要查目标时查询，
-                    #    且 60s TTL 缓存合并并发，不再每门课都打学习中心）
-                    if self.study_goal > 0:
+                    if self.course_counter is not None:
+                        identity = course.get("url") or (ws_id, course.get("title") or cidx)
+                        if await self.course_counter.complete(self, identity, course.get("hours"), page):
+                            update_status(w_id, status="目标达成!")
+                            raise GoalReached()
+                    elif self.study_goal > 0:
                         try:
                             _h = await self._get_study_hours(page)
                             study_hours_info.update({
@@ -6920,6 +6958,8 @@ class AutoLearner:
                         except Exception:
                             pass
 
+                except GoalReached:
+                    raise
                 except asyncio.CancelledError:
                     # 被取消（GUI停止/重启）：关闭弹窗页再退出，避免泄漏
                     if course_page and not course_page.is_closed():
@@ -6964,7 +7004,7 @@ class AutoLearner:
         from rich.live import Live
         # 创建独立页面用于定时查询学时（不与worker冲突）
         try:
-            hours_page = await self.context.new_page()
+            hours_page = await self.context.new_page() if self.course_counter is None else None
         except:
             hours_page = None
 

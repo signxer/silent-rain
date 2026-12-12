@@ -67,6 +67,7 @@ struct LearningSettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var modes
     @State private var mode: LearningMode
+    @State private var stopMode: String
     @State private var central: GoalSettings
     @State private var online: GoalSettings
     @State private var links: String
@@ -79,6 +80,7 @@ struct LearningSettingsView: View {
 
     init(config: WorkspaceConfiguration) {
         _mode = State(initialValue: config.mode)
+        _stopMode = State(initialValue: config.stopMode)
         _central = State(initialValue: config.goal(.central))
         _online = State(initialValue: config.goal(.online))
         _links = State(initialValue: config.urls.joined(separator: "\n"))
@@ -95,6 +97,17 @@ struct LearningSettingsView: View {
 
             if mode == .auto {
                 VStack(spacing: 12) {
+                    SectionSurface(title: "达到目标时的停止依据", icon: "stop.circle") {
+                        Picker("停止依据", selection: $stopMode) {
+                            Text("平台学时（联网）").tag("network")
+                            Text("程序内部计数").tag("internal")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        Text("平台学时可能延迟更新，按平台停止可能多学。内部计数从本次起始学时累加，整门课程完成后计入采集到的学时。最终以平台为准。")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     goalCard(.central, settings: $central)
                     goalCard(.online, settings: $online)
                 }
@@ -268,6 +281,7 @@ struct LearningSettingsView: View {
             var patch = central.patch(.central).merging(online.patch(.online)) { _, new in new }
             patch["mode"] = mode.rawValue
             patch["manual_urls"] = parsed
+            patch["goal_stop_mode"] = stopMode
             patch["study_goal"] = 0
             let wasActive = model.active
             try await model.save(patch, restart: true)

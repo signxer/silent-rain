@@ -106,8 +106,9 @@ class GoalSourcePersistenceTests(unittest.TestCase):
         screen.window = lambda: window
         with patch("gui.CONFIG_PATH", self.config_path):
             gui.GoalScreen._on_done(screen, True, 120, "remain", True, 50, "target",
-                                    "custom", "required")
+                                    "custom", "required", "internal")
         cfg = self._read()
+        self.assertEqual(cfg["goal_stop_mode"], "internal")
         self.assertEqual(cfg["central_goal"], 120)
         self.assertEqual(cfg["central_mode"], "remain")
         self.assertEqual(cfg["central_source"], "custom")
@@ -116,6 +117,7 @@ class GoalSourcePersistenceTests(unittest.TestCase):
         loaded = self._screen()
         with patch("gui.CONFIG_PATH", self.config_path):
             loaded._load_goal()
+        self.assertEqual(loaded._saved_stop_mode, "internal")
         self.assertEqual(loaded._saved_central, 120)
         self.assertEqual(loaded._saved_central_mode, "remain")
         self.assertEqual(loaded._saved_online_source, "required")

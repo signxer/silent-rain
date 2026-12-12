@@ -155,6 +155,7 @@ class AsyncThread(QThread):
     log_signal = Signal(str, str)
     progress_signal = Signal(dict)
     hours_signal = Signal(dict)
+    identity_signal = Signal(str)
     done_signal = Signal(int, int)
     tag_request_signal = Signal(dict)
     tag_confirm_signal = Signal(list, dict)  # (saved_tags, tags_by_category)
@@ -1596,6 +1597,7 @@ class LoginScreen(QWidget):
 
         win = self.window()
         win.cfg_username = username
+        win.show_identity(username)
         win.cfg_password = password
         win.cfg_auto_login = auto
         self.lbl_status.setText("账号已保存，正在重新启动学习…" if self.sidebar_mode else "账号已保存，正在进入学习设置…")
@@ -1622,6 +1624,7 @@ class GoalScreen(QWidget):
         # 避免显示切换前的旧值（A14）
         self._load_goal()
         try:
+            self.stop_mode.setCurrentIndex(int(self._saved_stop_mode == "internal"))
             self.switch_central.setChecked(self._saved_central_on)
             self.spin_central.setValue(int(self._saved_central))
             self.switch_online.setChecked(self._saved_online_on)
@@ -1646,6 +1649,7 @@ class GoalScreen(QWidget):
             self.btn_next.setIcon(FIF.SAVE if settings_mode else FIF.RIGHT_ARROW)
 
     def _load_goal(self):
+        self._saved_stop_mode = "network"
         self._saved_central = 0
         self._saved_online = 0
         self._saved_central_on = False
@@ -1658,6 +1662,7 @@ class GoalScreen(QWidget):
             try:
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
+                self._saved_stop_mode = cfg.get("goal_stop_mode", "network")
                 self._saved_central = cfg.get("central_goal", 0)
                 self._saved_online = cfg.get("online_goal", 0)
                 self._saved_central_mode = cfg.get("central_mode", "target")
@@ -1680,16 +1685,42 @@ class GoalScreen(QWidget):
                 pass
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(40, 30, 40, 30)
-        layout.setSpacing(20)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 14)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        frame.addWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(32, 15, 32, 10)
+        layout.setSpacing(8)
         layout.setAlignment(Qt.AlignTop)
 
         layout.addWidget(PageHeader("学习目标", "分别设置集中培训和网络自学的学习目标"))
         self.step_bar = StepBar(["配置", "登录", "学习方式", "目标"], active=3)
         layout.addWidget(self.step_bar)
 
-        layout.addSpacing(10)
+        stop_card = SurfaceCard()
+        box = QHBoxLayout(stop_card)
+        box.setContentsMargins(20, 13, 20, 13)
+        explanation = QVBoxLayout()
+        explanation.addWidget(StrongBodyLabel("达到目标时的停止依据"))
+        hint = CaptionLabel("平台学时可能延迟更新，按平台停止可能多学。内部计数从本次起始学时累加，整门课程完成后计入采集到的学时。最终以平台为准。")
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        explanation.addWidget(hint)
+        box.addLayout(explanation, 1)
+        from qfluentwidgets import ComboBox
+        self.stop_mode = ComboBox()
+        self.stop_mode.addItem("平台学时（联网）", userData="network")
+        self.stop_mode.addItem("程序内部计数", userData="internal")
+        self.stop_mode.setFixedWidth(166)
+        self.stop_mode.setAccessibleName("达到目标时的停止依据")
+        self.stop_mode.setCurrentIndex(int(self._saved_stop_mode == "internal"))
+        box.addWidget(self.stop_mode)
+        layout.addWidget(stop_card)
 
         # 集中培训卡片
         central_card = HeaderCardWidget(self)
@@ -1881,7 +1912,7 @@ class GoalScreen(QWidget):
         btn_layout.addWidget(btn_next)
         btn_layout.addStretch()
 
-        layout.addLayout(btn_layout)
+        frame.addLayout(btn_layout)
 
     def _sync_central_source(self, *_):
         """自动识别应训时长时，学时输入框交由页面读取，禁用即可。"""
@@ -1932,16 +1963,17 @@ class GoalScreen(QWidget):
         central_mode = "remain" if self.radio_central_remain.isChecked() else "target"
         online_mode = "remain" if self.radio_online_remain.isChecked() else "target"
         self._on_done(central_on, central, central_mode, online_on, online, online_mode,
-                      self._source_of(True), self._source_of(False))
+                      self._source_of(True), self._source_of(False), self.stop_mode.currentData())
 
     def _on_done(self, central_on, central_goal, central_mode, online_on, online_goal,
-                 online_mode, central_source="custom", online_source="custom"):
+                 online_mode, central_source="custom", online_source="custom", stop_mode="network"):
         # 直接保存原始值，差额模式在仪表盘登录后获取学时时再算绝对目标
         try:
             cfg = {}
             if os.path.exists(CONFIG_PATH):
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
+            cfg["goal_stop_mode"] = stop_mode
             cfg["central_goal"] = central_goal if central_on else 0
             cfg["online_goal"] = online_goal if online_on else 0
             cfg["central_mode"] = central_mode if central_on else "target"
@@ -1955,10 +1987,11 @@ class GoalScreen(QWidget):
             cfg.pop("study_goal", None)
             cfg.pop("goal_type", None)
             cfg.pop("goal_mode", None)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except:
-            pass
+            from main import _atomic_json_dump
+            _atomic_json_dump(CONFIG_PATH, cfg)
+        except (OSError, ValueError) as exc:
+            InfoBar.error("未能保存学习目标", str(exc), parent=self, position=InfoBarPosition.TOP)
+            return
         win = self.window()
         win.cfg_central_goal = central_goal if central_on else 0
         win.cfg_online_goal = online_goal if online_on else 0
@@ -2700,6 +2733,8 @@ class DashboardScreen(QWidget):
         self._worker.log_signal.connect(self._on_log)
         self._worker.progress_signal.connect(self._on_progress)
         self._worker.hours_signal.connect(self._on_hours)
+        self._worker.identity_signal.connect(win.show_identity)
+        win.show_identity("")
         self._worker.done_signal.connect(self._on_done)
         self._worker.tag_request_signal.connect(self._on_tag_request)
         self._worker.tag_confirm_signal.connect(self._on_tag_confirm)
@@ -3055,6 +3090,10 @@ class DashboardScreen(QWidget):
             # 注意：learner.login() 内部（_do_login）已经打印"登录成功"与
             # "当前用户: xxx"，这里不要再重复打印一遍（曾导致日志出现两次）。
 
+            try:
+                thread.identity_signal.emit(await learner.current_user_name(learner.pages[0]) or cfg_username)
+            except Exception:
+                thread.identity_signal.emit(cfg_username)
             config = read_config(CONFIG_PATH)
             config.update({
                 key: getattr(win, f"cfg_{key}", config.get(key))
@@ -3409,7 +3448,7 @@ class DashboardScreen(QWidget):
             return f'<b>{value:g}</b> <span style="font-size:12px;font-weight:400">学时</span>'
         self.lbl_central.setText(hours(data.get("central", 0)))
         self.lbl_online.setText(hours(data.get("online", 0)))
-        self.lbl_updated.setText(f"同步于 {data.get('updated', '--')}")
+        self.lbl_updated.setText("内部计数 · 估算" if data.get("internal") else f"同步于 {data.get('updated', '--')}")
 
         # 本次已学 + 学时趋势
         total = data.get("central", 0) + data.get("online", 0)
@@ -4129,9 +4168,11 @@ class _BaseWindow(QMainWindow):
         super().__init__()
         self._stack = QStackedWidget()
         self.navigationInterface = NavigationInterface(
-            self, showMenuButton=False, showReturnButton=False, collapsible=False)
+            self, showMenuButton=True, showReturnButton=False, collapsible=False)
         self.navigationInterface.setObjectName("navRail")
         self.navigationInterface.setExpandWidth(204)
+        self.navigationInterface.setMenuButtonVisible(True)
+        self.navigationInterface.panel.menuButton.setAccessibleName("展开或收起侧边栏")
         self.navigationInterface.expand()
         # 菜单项之间留出更明确的呼吸感，避免放大文字后侧栏显得拥挤。
         self.navigationInterface.panel.topLayout.setSpacing(6)
@@ -4438,6 +4479,10 @@ class MainWindow(_BaseWindow):
             "theme-shortcut", FIF.BRIGHTNESS, "切换明暗外观", selectable=False,
             onClick=self._toggle_theme, position=NavigationItemPosition.BOTTOM)
 
+        self.profile_item = self.navigationInterface.addItem(
+            "profile", FIF.PEOPLE, "当前账号", selectable=False,
+            onClick=lambda: self._on_navigation("account"), position=NavigationItemPosition.BOTTOM)
+        self.show_identity("")
         self._screen_index = 0
         self._main_pages = {
             "dashboard": self.screen_dashboard,
@@ -4450,6 +4495,12 @@ class MainWindow(_BaseWindow):
         }
         self.update_learning_navigation()
         self.set_navigation_visible(False)
+
+    def show_identity(self, name):
+        text = name.strip() or getattr(self, "cfg_username", "") or "当前账号"
+        self.profile_item.setText(QFontMetrics(self.profile_item.font()).elidedText(text, Qt.ElideRight, 124))
+        self.profile_item.setToolTip(text + " · 账号与登录")
+        self.profile_item.setAccessibleName(text + " · 账号与登录")
 
     def _toggle_theme(self):
         combo = self.screen_appearance.combo_theme
@@ -4922,6 +4973,7 @@ class MainWindow(_BaseWindow):
                 with open(creds_path, "r", encoding="utf-8") as f:
                     creds = json.load(f)
                 self.cfg_username = creds.get("username", "")
+                self.show_identity(self.cfg_username)
                 self.cfg_password = creds.get("password", "")
                 # 密码：优先系统钥匙串，回退旧 XOR 字段
                 if self.cfg_username:

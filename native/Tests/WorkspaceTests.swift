@@ -12,6 +12,20 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    func testGoalStopModeAndEstimatedHours() async {
+        await MainActor.run {
+            XCTAssertEqual(WorkspaceConfiguration().stopMode, "network")
+            XCTAssertEqual(WorkspaceConfiguration(fields: ["goal_stop_mode": "internal"]).stopMode, "internal")
+            let model = WorkspaceModel()
+            model.receive("engine.hours", ["central": 20.0, "online": 16.0])
+            model.receive("engine.hours", ["central": 20.25, "online": 16.0, "internal": true])
+            XCTAssertEqual(model.earnedHours, 0.25)
+            XCTAssertTrue(model.internalHours)
+            model.receive("engine.hours", ["central": 20.25, "online": 16.0])
+            XCTAssertFalse(model.internalHours)
+        }
+    }
+
     func testSavedLegacyGoalAndNewSettings() {
         var settings = WorkspaceConfiguration(fields: ["study_goal": 8.5, "goal_type": "central"])
         XCTAssertEqual(settings.goal(.central).value, 8.5)

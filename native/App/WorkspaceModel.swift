@@ -101,6 +101,7 @@ struct WorkspaceConfiguration {
     var headless: Bool { fields["headless"] as? Bool ?? true }
     var browser: String { fields["browser"] as? String == "chromium" ? "chromium" : "chrome" }
     var chromePath: String { fields["chrome_path"] as? String ?? "" }
+    var stopMode: String { fields["goal_stop_mode"] as? String == "internal" ? "internal" : "network" }
     var theme: String { fields["theme_mode"] as? String ?? "auto" }
     var colorScheme: ColorScheme? { theme == "dark" ? .dark : theme == "light" ? .light : nil }
     var reducedMotion: Bool { fields["reduced_motion"] as? Bool ?? false }
@@ -270,6 +271,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var hours: [TrainingPhase: Double] = [:]
     @Published private(set) var required: [TrainingPhase: Double] = [:]
+    @Published private(set) var internalHours = false
     @Published private(set) var cachedHours = false
     @Published private(set) var lastHoursUpdate: Date?
     @Published private(set) var hoursHistory: [HoursSample] = []
@@ -556,6 +558,7 @@ final class WorkspaceModel: ObservableObject {
                 if let value = numeric(payload[phase.rawValue]) { hours[phase] = value }
                 if let value = numeric(payload["required_\(phase.rawValue)"]), value > 0 { required[phase] = value }
             }
+            internalHours = payload["internal"] as? Bool ?? false
             cachedHours = payload["cached"] as? Bool ?? false
             if !cachedHours && TrainingPhase.allCases.contains(where: { payload[$0.rawValue] != nil }) {
                 lastHoursUpdate = .now

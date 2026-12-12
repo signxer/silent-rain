@@ -100,9 +100,10 @@ def _patch_navigation_item_paint():
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(43, 81, 110, 150) if is_dark else QColor(220, 239, 255, 150))
             painter.drawRoundedRect(self.rect(), 12, 12)
-        drawIcon(self._icon, painter, QRectF(19.5, 9.5, 17, 17),
+        drawIcon(self._icon, painter, QRectF((self.width()-17)/2 if self.isCompacted else 19.5, 9.5, 17, 17),
                  fill=active_accent if self.isSelected else normal_icon)
         if self.isCompacted:
+            painter.end()
             return
         font = self.font()
         font.setPixelSize(15)
@@ -627,15 +628,18 @@ class BrandNavigationWidget(NavigationWidget):
 
     def __init__(self, image_path: str, parent=None):
         super().__init__(False, parent)
-        self.setFixedHeight(112)
+        self.setFixedHeight(74)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 24, 16, 12)
+        layout.setContentsMargins(16, 6, 16, 8)
         layout.setSpacing(4)
         layout.setAlignment(Qt.AlignLeft)
         top = QHBoxLayout()
         top.setContentsMargins(12, 0, 0, 0)
         top.setSpacing(10)
-        top.addWidget(BrandMark(image_path, self))
+        self.mark = BrandMark(image_path, self)
+        self.brand_row = top
+        top.addWidget(self.mark)
+        self.wordmarks = []
         names = QVBoxLayout()
         names.setSpacing(0)
         names.setAlignment(Qt.AlignVCenter)
@@ -643,10 +647,18 @@ class BrandNavigationWidget(NavigationWidget):
             wordmark = QLabel(text, self)
             wordmark.setObjectName(style)
             names.addWidget(wordmark)
+            self.wordmarks.append(wordmark)
         top.addLayout(names)
         layout.addLayout(top)
 
     def setCompacted(self, isCompacted: bool):
         """官方基类会把自定义项强制设为 36px 高，这里保留品牌图标高度。"""
         super().setCompacted(isCompacted)
-        self.setFixedHeight(112)
+        self.setFixedHeight(55 if isCompacted else 74)
+        self.layout().setContentsMargins(1 if isCompacted else 16, 6, 0 if isCompacted else 16, 8)
+        self.brand_row.setContentsMargins(0 if isCompacted else 12, 0, 0, 0)
+        self.brand_row.setSpacing(0 if isCompacted else 10)
+        edge = 36 if isCompacted else 46
+        self.mark.setFixedSize(edge, edge)
+        for label in self.wordmarks:
+            label.setVisible(not isCompacted)

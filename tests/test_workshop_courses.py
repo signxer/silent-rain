@@ -184,7 +184,7 @@ SIX_COLUMN_HTML = """<!doctype html><html><head><meta charset="utf-8"></head><bo
 class CourseTableParseBrowserTests(unittest.TestCase):
     """在真实 Chromium 里跑解析脚本：三列表（无操作列）必须能读出来。"""
 
-    def _run(self, html):
+    def _run(self, html, script=WORKSHOP_COURSE_TABLE_JS):
         try:
             from playwright.async_api import async_playwright
         except ImportError:  # pragma: no cover
@@ -199,7 +199,7 @@ class CourseTableParseBrowserTests(unittest.TestCase):
                 try:
                     page = await browser.new_page()
                     await page.set_content(html)
-                    return await page.evaluate(WORKSHOP_COURSE_TABLE_JS)
+                    return await page.evaluate(script)
                 finally:
                     await browser.close()
 
@@ -207,6 +207,16 @@ class CourseTableParseBrowserTests(unittest.TestCase):
         if isinstance(out, str):  # pragma: no cover
             self.skipTest(out)
         return out
+
+    def test_card_credits_do_not_leak_between_courses(self):
+        from course_hours import CARD_CREDITS
+        html = """<section>
+          <div><a class="p-cursor" title="A">课程 A</a><span>0.75 学时</span></div>
+          <div><a class="p-cursor" title="B">课程 B</a><span>时长 30 分钟</span></div>
+          <div data-hours="1.5"><a class="p-cursor" title="C">课程 C</a></div>
+        </section>"""
+        self.assertEqual(self._run(html, "() => Array.from(document.querySelectorAll('a')).map(" +
+                                   CARD_CREDITS + ")"), ["0.75", None, "1.5"])
 
     def test_three_column_table_is_parsed(self):
         """回归：三列表原来因为 cells<4 被整表丢掉，报「未获取到课程」。"""

@@ -379,7 +379,9 @@ struct DashboardView: View {
                 } else if model.startedAt != nil {
                     Text("已运行 \(elapsed(at: .now))").monospacedDigit()
                 }
-                if model.cachedHours {
+                if model.internalHours {
+                    Text("内部计数 · 估算")
+                } else if model.cachedHours {
                     Text("上次同步数据")
                 } else if let last = model.lastHoursUpdate {
                     Text("同步于 \(last.formatted(date: .omitted, time: .shortened))")

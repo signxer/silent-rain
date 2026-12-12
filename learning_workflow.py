@@ -4,8 +4,10 @@ import json
 import math
 import re
 from datetime import datetime
+from decimal import Decimal
 
 from main import _atomic_json_dump
+from course_hours import CourseCounter
 
 WORKSHOPS_URL = "https://u.ccb.com/workshop/#/index?collegeId=&departmentId=&orderby=praise"
 ONLINE_URL = "https://u.ccb.com/course/#/list/1"
@@ -123,6 +125,7 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
         success, failed = learner.last_stats
         return {"status": "stopped" if stop.is_set() else status, "success": success, "failed": failed}
 
+    learner.course_counter = None
     workers = learner.workers
     tags = list(config.get("selected_tags") or [])
     if config.get("mode") == "manual":
@@ -161,6 +164,7 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
         log(f"学时检查失败：{exc}", "yellow")
 
     phases = []
+    baselines = {}
     missing_required = False
     for phase, name in PHASES:
         goal = goals[phase]
@@ -173,7 +177,15 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
             elif origin == "cached":
                 log(f"{name}应训时长沿用上次记录：{value:g} 学时", "yellow")
         baseline = current.get(phase, amount(config.get(f"_last_{phase}_hours")))
-        target = value + baseline if value and goal["mode"] == "remain" else value
+        baselines[phase] = baseline
+        target = value
+        if value and goal["mode"] == "remain":
+            target = float(Decimal(str(value)) + Decimal(str(baseline)))
+        elif (value and config.get("goal_stop_mode") == "internal" and phase not in current
+              and f"_last_{phase}_hours" not in config):
+            missing_required = True
+            log(f"无法确认{name}起始学时，已跳过。请同步平台学时后再试。", "yellow")
+            continue
         event("goal", {"phase": phase, "value": value, "baseline": baseline, "target": target})
         if target > baseline:
             phases.append((phase, name, target))
@@ -182,6 +194,11 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
         if not missing_required:
             log("已达到全部学习目标，无需学习", "bold green")
         return result("unconfigured" if missing_required else "goal_reached")
+
+    if config.get("goal_stop_mode") == "internal":
+        learner.course_counter = CourseCounter(baselines, hours, log)
+        learner.course_counter.publish()
+        log("按内部计数停止。以本次起始学时为基准，完成整门课后累加课程学时。", "blue")
 
     incomplete = missing_required
     success = failed = 0
@@ -379,7 +396,10 @@ async def _run_central_courses(learner, page, detail_page, page_num, completed_i
                     return queue.qsize()
                 log("课程池空了，自动翻页采集...", "blue")
                 # 检查目标是否已达成（用绝对目标值比较）
-                if learner.study_goal > 0:
+                if getattr(learner, "course_counter", None) is not None:
+                    if learner.course_counter.reached(learner):
+                        return 0
+                elif learner.study_goal > 0:
                     try:
                         _h = await learner._get_study_hours()
                         if _h.get("central", 0) >= learner.study_goal:

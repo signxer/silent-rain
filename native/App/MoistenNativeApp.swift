@@ -87,12 +87,13 @@ struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.colorScheme) private var theme
     @State private var themeError: String?
+    @State private var columns: NavigationSplitViewVisibility = .all
     @StateObject private var updater = UpdateInstaller()
 
     var reducedMotion: Bool { accessibilityReduceMotion || model.configuration.reducedMotion }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 246)
         } detail: {
@@ -111,6 +112,12 @@ struct WorkspaceView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Tide.canvas)
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                if columns == .detailOnly {
+                    compactSidebar
+                        .transition(reducedMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                }
+            }
             .navigationTitle(model.page.title)
             .animation(reducedMotion ? nil : Tide.dissolve, value: model.page)
             .toolbar {
@@ -162,6 +169,54 @@ struct WorkspaceView: View {
         Binding(get: { model.page }, set: { page in
             if let page { model.page = page }
         })
+    }
+
+    private var compactSidebar: some View {
+        VStack(spacing: 6) {
+            Button {
+                withAnimation(reducedMotion ? nil : .snappy) { columns = .all }
+            } label: {
+                TideMark().scaleEffect(0.82)
+            }
+            .buttonStyle(.plain)
+            .help("展开侧边栏")
+            .accessibilityLabel("展开侧边栏")
+            ForEach(WorkspacePage.allCases) { page in
+                if page == .account { Divider().frame(width: 26).padding(.vertical, 5) }
+                Button {
+                    model.page = page
+                } label: {
+                    Image(systemName: page.icon)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(model.page == page ? Tide.accent : Tide.muted)
+                        .frame(width: 38, height: 36)
+                        .background(Tide.accent.opacity(model.page == page ? 0.15 : 0), in: .rect(cornerRadius: 11))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help(page.title)
+                .accessibilityLabel(page.title)
+                .accessibilityAddTraits(page == model.page ? .isSelected : [])
+            }
+            Spacer()
+            Button {
+                Task {
+                    do { try await model.save(["theme_mode": theme == .dark ? "light" : "dark"]) }
+                    catch { themeError = error.localizedDescription }
+                }
+            } label: {
+                Image(systemName: theme == .dark ? "sun.max" : "moon").frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .disabled(!model.connected)
+            .help("切换明暗外观")
+            .accessibilityLabel("切换明暗外观")
+        }
+        .padding(.vertical, 12)
+        .frame(width: 58)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .trailing) { Divider() }
     }
 
     private var sidebar: some View {
