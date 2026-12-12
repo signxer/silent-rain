@@ -43,6 +43,13 @@ if __name__ == "__main__":
         panel.resize(900, 700)
         panel.show()
         panel._init_table(2)
+        panel.cfg_central_goal = 24
+        panel.cfg_online_goal = 28
+        panel._on_hours(dict(central=22.5, online=16))
+        assert panel.central_ring.value == 93 and panel.online_ring.value == 57
+        assert "1.5" in panel.metric_notes[0].text()
+        panel._on_hours(dict(central=24, online=21))
+        assert panel.central_ring.value == 100 and panel.online_ring.value == 75
         for wid, pct in ((0, 20), (1, 81)):
             panel._on_progress(dict(wid=wid, course=str(wid), progress=f"{pct}%", status="学习中"))
         panel._focus_worker(1, 1)
@@ -60,6 +67,13 @@ if __name__ == "__main__":
         dock = panel.log_card
         assert dock.isVisible() and len(dock.entries) == 500
         assert panel.table.width() == width and panel.table.height() > 40
+        dock.expand.click()
+        app.processEvents()
+        assert dock.expanded and not panel.table.isVisible()
+        panel._toggle_log()
+        app.processEvents()
+        assert not dock.expanded and panel.table.isVisible()
+        panel._toggle_log()
         dock.filter.setCurrentIndex(4)
         assert "<alert> & detail" in dock.view.toPlainText()
         dock.search.setText("missing")

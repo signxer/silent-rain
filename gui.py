@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QEasingCurve, Property,
 )
 from PySide6.QtGui import (
-    QColor, QIcon, QPainter, QPainterPath, QPen, QBrush, QFontMetrics,
+    QColor, QIcon, QPainter, QPainterPath, QPen, QBrush, QFontMetrics, QLinearGradient,
     QPalette,
 )
 from PySide6.QtWidgets import (
@@ -253,7 +253,7 @@ class _Sparkline(QWidget):
         lo, hi = min(self._points), max(self._points)
         span = (hi - lo) or 1.0
         n = len(self._points)
-        line_color = QColor("#72B9FF") if _is_dark_theme() else QColor("#3b82c4")
+        line_color = QColor("#58E6DB" if dark else "#078A91")
         p.setPen(QPen(line_color, 1.5))
         path = QPainterPath()
         for i, v in enumerate(self._points):
@@ -263,6 +263,17 @@ class _Sparkline(QWidget):
                 path.moveTo(x, y)
             else:
                 path.lineTo(x, y)
+        area = QPainterPath(path)
+        area.lineTo(w-3, h)
+        area.lineTo(3, h)
+        area.closeSubpath()
+        gradient = QLinearGradient(0, 0, 0, h)
+        tint = QColor(line_color)
+        tint.setAlpha(95)
+        gradient.setColorAt(0, tint)
+        tint.setAlpha(0)
+        gradient.setColorAt(1, tint)
+        p.fillPath(area, gradient)
         p.drawPath(path)
         # 最后一个点高亮
         lx = (n - 1) / max(1, n - 1) * (w - 6) + 3
@@ -2406,7 +2417,13 @@ class DashboardScreen(QWidget):
         self.current_progress.setValue(0)
         self.current_progress.setFixedHeight(7)
         self.current_progress.setTextVisible(False)
-        hero_text.insertWidget(1, self.current_progress)
+        course_progress = QHBoxLayout()
+        course_progress.setSpacing(14)
+        course_progress.addWidget(self.current_progress, 1)
+        self.course_percent = text_label("0%", "metricLabel")
+        self.current_progress.valueChanged.connect(lambda value: self.course_percent.setText(f"{value}%"))
+        course_progress.addWidget(self.course_percent)
+        hero_text.insertLayout(1, course_progress)
         hero_left.addWidget(hero_text_widget)
         actions = QHBoxLayout()
         self.btn_stop = PushButton(FIF.PAUSE, "停止学习")
@@ -2418,6 +2435,7 @@ class DashboardScreen(QWidget):
         settings = PushButton(FIF.SETTING, "学习设置")
         settings.clicked.connect(lambda: self.window()._on_navigation("learning"))
         for button in (self.btn_stop, self.btn_restart, settings):
+            button.setStyleSheet("QPushButton { border-radius: 17px; padding: 6px 13px; }")
             button.setFixedHeight(35)
             actions.addWidget(button)
         actions.addStretch()
@@ -2442,6 +2460,7 @@ class DashboardScreen(QWidget):
         self.lbl_central = text_label("—", "metricText")
         self.lbl_online = text_label("—", "metricText")
         self.lbl_session = text_label("—", "metricText")
+        self.metric_notes = [text_label("等待同步", "cardMeta") for _ in range(3)]
         for i, (kind, title, value, graphic) in enumerate((
             ("cap", "集中培训", self.lbl_central, self.central_ring),
             ("laptop", "网络自学", self.lbl_online, self.online_ring),
@@ -2462,11 +2481,16 @@ class DashboardScreen(QWidget):
             caption.addStretch()
             labels.addLayout(caption)
             labels.addWidget(value)
+            note = self.metric_notes[i]
+            note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            labels.addWidget(note)
             pair.addLayout(labels, 1)
             pair.addWidget(graphic)
             metrics.addLayout(pair, 1)
         summary.addLayout(metrics)
-        goal = QHBoxLayout()
+        self.goal_detail = QWidget()
+        goal = QHBoxLayout(self.goal_detail)
+        goal.setContentsMargins(0, 0, 0, 0)
         self.lbl_goal_info = text_label("等待目标", "cardMeta")
         self.lbl_goal_info.setWordWrap(True)
         self.lbl_goal_info.setMinimumWidth(228)
@@ -2478,8 +2502,9 @@ class DashboardScreen(QWidget):
         self.goal_progress.setTextVisible(False)
         goal.addWidget(self.goal_progress, 1)
         self.lbl_eta = text_label("", "cardMeta")
-        goal.addWidget(self.lbl_eta)
-        summary.addLayout(goal)
+
+        summary.addWidget(self.goal_detail)
+        self.goal_detail.hide()
         layout.addWidget(self._metrics)
 
         table_card = QWidget(self)
@@ -2494,6 +2519,8 @@ class DashboardScreen(QWidget):
         self.lbl_progress_summary = text_label("", "cardMeta")
         table_header.addWidget(self.lbl_progress_summary)
         table_header.addStretch()
+        table_header.addWidget(self.lbl_eta)
+        table_header.addSpacing(6)
         self.lbl_runtime = text_label("00:00:00", "runtime")
         table_header.addWidget(text_label("已运行", "cardMeta"))
         table_header.addWidget(self.lbl_runtime)
@@ -2624,7 +2651,14 @@ class DashboardScreen(QWidget):
         self.central_ring.setValue(0)
         self.online_ring.setValue(0)
         self.progress_ring = self.central_ring
-        self.lbl_session.setText("-- 学时")
+        self.lbl_session.setText("—")
+        self.lbl_online.setText("—")
+        self.lbl_central.setText("—")
+        self.central_ring.setCustomBarColor("#1CC7B8")
+        self.online_ring.setCustomBarColor("#398CF8")
+        for note in self.metric_notes:
+            note.setText("等待同步")
+        self.goal_detail.setVisible(getattr(self.window(), "cfg_mode", "auto") == "manual")
         self.lbl_runtime.setText("00:00:00")
         self._worker_display_states.clear()
         self._worker_cycle_index = 0
@@ -2637,6 +2671,7 @@ class DashboardScreen(QWidget):
         self.lbl_session_state.setText("初始化")
         self.lbl_current_task.setElidedText("正在准备学习任务…")
         self.current_progress.setVisible(True)
+        self.course_percent.show()
         self.lbl_current_hint.setText("正在启动浏览器并读取课程列表")
         self.btn_restart.hide()
         self.btn_stop.show()
@@ -2646,15 +2681,8 @@ class DashboardScreen(QWidget):
         self._manual_done = 0
         self._manual_total = 0
         self._manual_status = ""
-        # 重置进度环状态（颜色恢复主题色、数值清零）
-        self.progress_ring.setValue(0)
-        try:
-            tokens = QApplication.instance().property("moisten_tokens")
-            accent = getattr(tokens, "accent", "#087F88")
-            accent_soft = getattr(tokens, "accent_strong", "#63D1D4")
-            self.progress_ring.setCustomBarColor(accent, accent_soft)
-        except Exception:
-            pass
+        for note in self.metric_notes:
+            note.setVisible(getattr(self.window(), "cfg_mode", "auto") != "manual")
         win = self.window()
         self._init_table(win.cfg_workers)
         self._set_goal_info(win)
@@ -3138,8 +3166,9 @@ class DashboardScreen(QWidget):
         if wid is None:
             self.lbl_current_hint.setText(snapshot.get("status", ""))
         else:
-            self.lbl_current_hint.setText(
-                f"线程 {wid + 1} · {snapshot.get('status', '-')} · {snapshot.get('progress', '-')}")
+            eta = snapshot.get("eta")
+            suffix = f" · {eta}" if eta and eta != "-" else ""
+            self.lbl_current_hint.setText(f"当前课程 · 线程 {wid + 1} · {snapshot.get('status', '-')}{suffix}")
         try:
             percent = int(float(str(snapshot.get("progress", "")).rstrip("%")))
         except (ValueError, OverflowError):
@@ -3350,6 +3379,7 @@ class DashboardScreen(QWidget):
             "course": course,
             "status": status,
             "progress": progress_text,
+            "eta": eta_text,
         }
         self._sync_worker_rotation()
         if status in {"学习中", "加载中", "查找按钮", "考试答题中"}:
@@ -3375,14 +3405,10 @@ class DashboardScreen(QWidget):
 
     def _on_hours(self, data):
         import time as _time
-        tokens = QApplication.instance().property("moisten_tokens")
-        central_color = getattr(tokens, "success", "#048e88")
-        online_color = getattr(tokens, "accent", "#1976e8")
-        # 学时数值着色（集中主色 / 网络成功色），一眼可读
-        self.lbl_central.setText(
-            f'<span style="color:{central_color};"><b>{data.get("central", 0):.1f}</b> 学时</span>')
-        self.lbl_online.setText(
-            f'<span style="color:{online_color};"><b>{data.get("online", 0):.1f}</b> 学时</span>')
+        def hours(value):
+            return f'<b>{value:g}</b> <span style="font-size:12px;font-weight:400">学时</span>'
+        self.lbl_central.setText(hours(data.get("central", 0)))
+        self.lbl_online.setText(hours(data.get("online", 0)))
         self.lbl_updated.setText(f"同步于 {data.get('updated', '--')}")
 
         # 本次已学 + 学时趋势
@@ -3391,7 +3417,7 @@ class DashboardScreen(QWidget):
             self._session_start_total = total
         try:
             learned = max(0.0, total - self._session_start_total)
-            self.lbl_session.setText(f"<b>{learned:.1f}</b> 学时")
+            self.lbl_session.setText(hours(round(learned, 2)))
             now = _time.time()
             self._hours_history.append((now, total))
             if len(self._hours_history) > 120:
@@ -3427,6 +3453,17 @@ class DashboardScreen(QWidget):
 
         # Animate the active phase and update the other goal independently.
         if hasattr(self, "central_ring"):
+            pending = self._auto_goal_pending(win)
+            self.goal_detail.setVisible(pending or (c_target <= 0 and o_target <= 0))
+            for i, (cur, target) in enumerate(((c_cur, c_target), (o_cur, o_target))):
+                phase = "online" if i else "central"
+                pending_target = getattr(win, f"cfg_{phase}_source", "custom") == "required"
+                note = "应训时长识别中…" if pending_target else "未设置目标"
+                if target > 0:
+                    note = f"目标 {target:g} · 还需 {max(0, round(target-cur, 2)):g}" if cur < target else f"已达成 {target:g} 学时"
+                self.metric_notes[i].setText(note)
+                self.metric_notes[i].setToolTip(note)
+            self.metric_notes[2].setText("本次学习趋势")
             if (c_target > 0 and c_cur < c_target) or o_target <= 0:
                 self.progress_ring = self.central_ring
                 self.online_ring.setValue(o_cur / o_target * 100 if o_target > 0 else 0)
@@ -3756,6 +3793,7 @@ class DashboardScreen(QWidget):
         self.lbl_session_state.setText("已完成" if not failed else "已完成 · 有失败")
         self.lbl_current_task.setElidedText("本次学习已结束")
         self.current_progress.setVisible(False)
+        self.course_percent.hide()
         self.lbl_current_hint.setText(f"成功 {success} 门 · 失败 {failed} 门")
         # 表格标题栏显示汇总
         if success or failed:

@@ -92,3 +92,33 @@ extension UpdateTests {
         XCTAssertTrue(info.preferredDownloadURL?.hasSuffix("-native-macOS.zip") == true)
     }
 }
+
+extension UpdateTests {
+    func testRejectMisplacedOrTruncatedRange() throws {
+        let start = ArchiveTransfer.chunk
+        let count = start + 3
+        let url = URL(string: "https://github.com/")!
+        let response = HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil,
+            headerFields: ["Content-Range": "bytes \(start)-\(start+2)/\(count)"])!
+        let data = Data("abc".utf8)
+        XCTAssertNoThrow(try ArchiveTransfer.validate(response, data: data, offset: start, size: count))
+        XCTAssertThrowsError(try ArchiveTransfer.validate(response, data: data, offset: 0, size: count))
+        XCTAssertThrowsError(try ArchiveTransfer.validate(response, data: Data(), offset: start, size: count))
+        let full = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!
+        XCTAssertNoThrow(try ArchiveTransfer.validate(full, data: data, offset: 0, size: 3))
+        XCTAssertThrowsError(try ArchiveTransfer.validate(full, data: data, offset: start, size: count))
+    }
+
+    @MainActor
+    func testLiveArchiveTransfer() async throws {
+        guard let output = ProcessInfo.processInfo.environment["MOISTEN_DOWNLOAD_TEST_ZIP"] else {
+            throw XCTSkip("Opt in to downloading a real release")
+        }
+        let info = try await NativeRelease.check(current: "2.4.41")
+        let link = try XCTUnwrap(info.preferredDownloadURL.flatMap(URL.init(string:)))
+        let temp = URL(fileURLWithPath: output)
+        print(link.absoluteString)
+        try await ArchiveTransfer.download(link, size: info.size, destination: temp) { _ in }
+        try UpdateInstaller.verifyArchive(temp, digest: info.digest, size: info.size)
+    }
+}

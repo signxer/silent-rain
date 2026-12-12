@@ -140,3 +140,36 @@ jobs:
             --field message="release: $TAG" \
             --field content="$(base64 -w0 /tmp/releases.json)" \
             --field sha="$(gh api repos/$RELEASE_REPO/contents/releases.json --jq '.sha')" --silent
+
+  verify-native-network:
+    needs: release
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-macos
+          path: packages
+      - name: Check the public feed from the signed Mac app
+        run: |
+          set -euo pipefail
+          ZIP=(packages/*-native-macOS.zip)
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/probe"
+          APP="$RUNNER_TEMP/probe/Moisten.app"
+          codesign --verify --deep --strict "$APP"
+          VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          SHA="$(shasum -a 256 "$ZIP" | cut -d ' ' -f 1)"
+          for attempt in 1 2 3 4; do
+            if OUTPUT="$("$APP/Contents/MacOS/MoistenNative" --check-update)"; then
+              echo "$OUTPUT"
+              if grep -Fq "current=$VERSION latest=$VERSION needs_update=false" <<< "$OUTPUT" &&
+                 grep -Fq "sha256=$SHA" <<< "$OUTPUT"; then
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::Installed app could not resolve its own published archive"
+          exit 1

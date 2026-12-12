@@ -32,4 +32,4 @@ swift run --package-path native
 
 运行 `/Applications/Moisten.app/Contents/MacOS/MoistenNative --check-update`，用实际应用的 URLSession 查询 GitHub Pages、Raw 与 Releases API。只输出版本、原生 ZIP 地址、大小和 SHA-256，失败时输出域名与错误信息。此命令不读取账号、不启动学习、不安装更新。
 
-图形界面在 URLSession 无法取得有效清单时，还会用内置引擎调用系统 curl 重试。更新器拒绝只读卷、隔离运行路径、错误版本或不完整包。下载后先校验大小和哈希，用 ditto 解包并验证应用标识、版本、签名与可执行文件。原子交换成功后启动独立进程等待旧应用退出。重启进程未能创建时立即交换回旧版。
+图形界面在 URLSession 无法取得有效清单时，还会用内置引擎调用系统 curl 重试。更新器拒绝只读卷、隔离运行路径、错误版本或不完整包。更新包按 1 MiB 分段下载，慢速连接使用系统 curl 重试，所有分段均校验字节范围。下载后先校验大小和哈希，用 ditto 解包并验证应用标识、版本、签名与可执行文件。原子交换成功后启动独立进程等待旧应用退出。重启进程未能创建时立即交换回旧版。

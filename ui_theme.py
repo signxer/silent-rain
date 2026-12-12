@@ -28,7 +28,7 @@ class RoundedGradientProgressBar(QProgressBar):
         # Prevent the application-wide QSS from painting a square base beneath
         # our antialiased capsule; the custom paintEvent owns both track and fill.
         self.setStyleSheet(
-            "QProgressBar { background: transparent; border: none; padding: 0; }"
+            "QProgressBar { background: transparent; border: none; padding: 0; min-height: 0px; }"
             "QProgressBar::chunk { background: transparent; border: none; }"
         )
 
@@ -40,7 +40,8 @@ class RoundedGradientProgressBar(QProgressBar):
 
     def paintEvent(self, event):
         del event
-        rect = self.rect().adjusted(0.5, 0.5, -0.5, -0.5)
+        inset = max(0, (self.height() - 6) // 2)
+        rect = self.rect().adjusted(0, inset, 0, -inset)
         if rect.width() <= 0 or rect.height() <= 0:
             return
 
@@ -215,7 +216,7 @@ def _stylesheet(t: ThemeTokens) -> str:
     QLabel#cardTitle {{ color: {t.text}; font-size: 18px; font-weight: 800; }}
     QLabel#cardMetric {{ color: {t.text}; font-size: 20px; font-weight: 800; }}
     QLabel#metricLabel {{ color: {t.text}; font-size: 13px; font-weight: 700; }}
-    QLabel#metricText {{ color: {t.text}; font-size: 22px; font-weight: 650; }}
+    QLabel#metricText {{ color: {t.text}; font-size: 28px; font-weight: 650; }}
     QFrame#metricDivider {{ background: {t.border}; border:none; }}
     QLabel#tableStatus {{ border: none; border-radius: 14px; padding: 5px 14px; min-width: 70px; font-size: 13px; font-weight: 700; }}
     QLabel#tableStatus[kind="active"] {{ color: {status_active[0]}; background: {status_active[1]}; }}
@@ -635,9 +636,14 @@ class BrandNavigationWidget(NavigationWidget):
         top.setContentsMargins(12, 0, 0, 0)
         top.setSpacing(10)
         top.addWidget(BrandMark(image_path, self))
-        wordmark = QLabel("润物\nMoisten", self)
-        wordmark.setObjectName("brandTitle")
-        top.addWidget(wordmark)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.setAlignment(Qt.AlignVCenter)
+        for text, style in (("润物", "brandTitle"), ("Moisten", "cardMeta")):
+            wordmark = QLabel(text, self)
+            wordmark.setObjectName(style)
+            names.addWidget(wordmark)
+        top.addLayout(names)
         layout.addLayout(top)
 
     def setCompacted(self, isCompacted: bool):

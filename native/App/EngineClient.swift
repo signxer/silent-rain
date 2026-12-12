@@ -158,7 +158,6 @@ final class UpdateInstaller: ObservableObject {
     @Published private(set) var failed: String?
     @Published private(set) var failureID = 0
 
-    private var observation: NSKeyValueObservation?
 
     nonisolated static func nativeArchive(_ url: String, version: String) -> URL? {
         guard version.range(of: #"^[0-9]+(?:\.[0-9]+){1,2}$"#, options: .regularExpression) != nil else { return nil }
@@ -182,7 +181,7 @@ final class UpdateInstaller: ObservableObject {
             fail("请从原生 Moisten.app 安装更新")
             return
         }
-        download(link, version: expectedVersion, digest: digest, size: size, retry: true)
+        download(link, version: expectedVersion, digest: digest, size: size)
     }
 
     nonisolated static func isWritableInstallation(_ url: URL) -> Bool {
@@ -192,48 +191,31 @@ final class UpdateInstaller: ObservableObject {
             && FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
     }
 
-    private func download(_ link: URL, version: String, digest: String, size: Int, retry: Bool) {
+    private func download(_ link: URL, version: String, digest: String, size: Int) {
         let app = Bundle.main.bundleURL
-        status = retry ? "正在下载…" : "正在重试下载…"
-        progress = 0
-        let request = URLRequest(url: link, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
-        let task = URLSession.shared.downloadTask(with: request) { [weak self] temp, response, error in
-            guard let self else { return }
-            guard error == nil, let temp, let http = response as? HTTPURLResponse,
-                  http.statusCode == 200, http.url?.scheme == "https" else {
-                let reason = NativeRelease.diagnostic(error, response: response, url: link)
-                DispatchQueue.main.async {
-                    if retry {
-                        self.download(link, version: version, digest: digest, size: size, retry: false)
-                    } else {
-                        self.fail("下载失败：\(reason)")
+        status = "正在下载更新包…"
+        Task {
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            do {
+                try await ArchiveTransfer.download(link, size: size, destination: temp) { fraction in
+                    await MainActor.run {
+                        self.progress = fraction * 0.9
+                        self.status = "正在下载更新包 · \(Int(fraction * 100))%"
                     }
                 }
-                return
-            }
-            DispatchQueue.main.async { self.status = "正在验证更新包…" }
-            do {
-                try Self.verifyArchive(temp, digest: digest, size: size)
-                try Self.replaceApp(at: app, with: temp, expectedVersion: version)
-                DispatchQueue.main.async {
-                    self.observation = nil
-                    self.progress = 1
-                    self.status = "安装完成，正在重新启动…"
-                    NSApplication.shared.terminate(nil)
-                }
+                status = "正在验证更新包…"
+                try await Task.detached(priority: .userInitiated) {
+                    try Self.verifyArchive(temp, digest: digest, size: size)
+                    try Self.replaceApp(at: app, with: temp, expectedVersion: version)
+                }.value
+                progress = 1
+                status = "安装完成，正在重新启动…"
+                NSApplication.shared.terminate(nil)
             } catch {
-                DispatchQueue.main.async { self.fail(error.localizedDescription) }
+                fail(error.localizedDescription)
             }
         }
-        observation = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] _, change in
-            guard let fraction = change.newValue else { return }
-            DispatchQueue.main.async {
-                if self?.status.contains("下载") == true {
-                    self?.progress = min(0.9, max(0, fraction * 0.9))
-                }
-            }
-        }
-        task.resume()
     }
 
     nonisolated static func verifyArchive(_ file: URL, digest: String, size: Int) throws {
@@ -245,7 +227,6 @@ final class UpdateInstaller: ObservableObject {
     }
 
     private func fail(_ message: String) {
-        observation = nil
         failed = message
         failureID += 1
     }
