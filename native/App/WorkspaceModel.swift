@@ -364,15 +364,16 @@ final class WorkspaceModel: ObservableObject {
             account = AccountSettings(try await engine.request("account.get"))
             connected = true
             status = .ready
-            if !configuration.hasRuntimeSettings {
-                page = .browser
-            } else if !account.configured {
-                page = .account
-            } else if !configuration.configured {
-                page = .learning
-            } else if !didAutoStart {
-                didAutoStart = true
-                await start()
+            // Engine startup can finish after the user has navigated to settings.
+            if configuration.hasRuntimeSettings && account.configured && configuration.configured {
+                if !didAutoStart {
+                    didAutoStart = true
+                    await start(showDashboard: false)
+                }
+            } else if page == .dashboard {
+                if !configuration.hasRuntimeSettings { page = .browser }
+                else if !account.configured { page = .account }
+                else { page = .learning }
             }
             Task { await checkForUpdate() }
         } catch {
@@ -423,11 +424,11 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func start() async {
+    func start(showDashboard: Bool = true) async {
         guard !active, connected, !installationRequested else { return }
         guard account.configured else { page = .account; return }
         guard configuration.configured else { page = .learning; return }
-        page = .dashboard
+        if showDashboard { page = .dashboard }
         await run(refresh: false)
     }
 

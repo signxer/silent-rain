@@ -165,12 +165,6 @@ struct WorkspaceView: View {
         Binding(get: { !model.prompts.isEmpty }, set: { _ in })
     }
 
-    private var selection: Binding<WorkspacePage?> {
-        Binding(get: { model.page }, set: { page in
-            if let page { model.page = page }
-        })
-    }
-
     private var compactSidebar: some View {
         VStack(spacing: 6) {
             Button {
@@ -181,23 +175,7 @@ struct WorkspaceView: View {
             .buttonStyle(.plain)
             .help("展开侧边栏")
             .accessibilityLabel("展开侧边栏")
-            ForEach(WorkspacePage.allCases) { page in
-                if page == .account { Divider().frame(width: 26).padding(.vertical, 5) }
-                Button {
-                    model.page = page
-                } label: {
-                    Image(systemName: page.icon)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(model.page == page ? Tide.accent : Tide.muted)
-                        .frame(width: 38, height: 36)
-                        .background(Tide.accent.opacity(model.page == page ? 0.15 : 0), in: .rect(cornerRadius: 11))
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .help(page.title)
-                .accessibilityLabel(page.title)
-                .accessibilityAddTraits(page == model.page ? .isSelected : [])
-            }
+            SidebarPages(selection: $model.page, compact: true, hasUpdate: model.update?.needsUpdate == true)
             Spacer()
             Button {
                 Task {
@@ -232,21 +210,9 @@ struct WorkspaceView: View {
             .padding(.leading, 16)
             .padding(.top, 10)
 
-            List(selection: selection) {
-                Section("学习") {
-                    sidebarRow(.dashboard)
-                    sidebarRow(.learning)
-                }
-                Section("应用") {
-                    sidebarRow(.account)
-                    sidebarRow(.browser)
-                    sidebarRow(.exams)
-                    sidebarRow(.appearance)
-                        .badge(model.update?.needsUpdate == true ? "新版本" : nil)
-                }
-            }
-            .listStyle(.sidebar)
-            .environment(\.defaultMinListRowHeight, 36)
+            SidebarPages(selection: $model.page, compact: false, hasUpdate: model.update?.needsUpdate == true)
+                .padding(.horizontal, 10)
+            Spacer(minLength: 0)
 
             HStack(spacing: 4) {
                 Button { model.page = .account } label: {
@@ -297,11 +263,71 @@ struct WorkspaceView: View {
             .padding([.horizontal, .bottom], 13)
         }
     }
+}
 
-    private func sidebarRow(_ page: WorkspacePage) -> some View {
-        Label(page.title, systemImage: page.icon)
-            .tag(page)
-            .accessibilityIdentifier(page.rawValue)
+// Both layouts use the same action. The entire row, including the update
+// indicator and the space after the title, belongs to a single button.
+struct SidebarPages: View {
+    @Binding var selection: WorkspacePage
+    let compact: Bool
+    let hasUpdate: Bool
+
+    var body: some View {
+        VStack(alignment: compact ? .center : .leading, spacing: compact ? 6 : 3) {
+            ForEach(WorkspacePage.allCases) { page in
+                if compact {
+                    if page == .account { Divider().frame(width: 26).padding(.vertical, 5) }
+                } else if page == .dashboard || page == .account {
+                    Text(page == .dashboard ? "学习" : "应用")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 10)
+                        .padding(.top, page == .account ? 12 : 0)
+                        .padding(.bottom, 2)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                row(page)
+            }
+        }
+    }
+
+    private func row(_ page: WorkspacePage) -> some View {
+        let selected = page == selection
+        let updated = page == .appearance && hasUpdate
+        return Button {
+            selection = page
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: page.icon)
+                    .font(.system(size: compact ? 16 : 15, weight: .medium))
+                    .foregroundStyle(selected ? Tide.accent : Tide.muted)
+                    .frame(width: 20)
+                if !compact {
+                    Text(page.title)
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if updated {
+                        ViewThatFits(in: .horizontal) {
+                            Text("新版本").font(.system(size: 10, weight: .medium)).fixedSize()
+                            Circle().frame(width: 7, height: 7)
+                        }
+                        .foregroundStyle(Tide.accent)
+                    }
+                }
+            }
+            .padding(.horizontal, compact ? 0 : 10)
+            .frame(width: compact ? 38 : nil, height: 36)
+            .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
+            .background(Tide.accent.opacity(selected ? 0.15 : 0), in: .rect(cornerRadius: 11))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(updated ? "外观与更新 · 新版本" : page.title)
+        .accessibilityLabel(page.title)
+        .accessibilityValue(updated ? "有新版本" : "")
+        .accessibilityIdentifier(page.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
