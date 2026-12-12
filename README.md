@@ -59,11 +59,13 @@ Moisten 使用蓝青渐变、轻量卡片和清晰的信息层级，适配浅色
 
 前往 [Moisten 下载页](https://signxer.github.io/Moisten/) 获取 Windows 或 macOS 版本。
 
-打包版本无需额外安装 Python 或浏览器运行环境，下载后即可启动。下载页默认使用 gh-proxy 加速公开 Release 文件，网络不可用时可改用直连地址。
+主下载按钮使用 GitHub 直连，下载选项中另提供 gh-proxy 镜像。可用该版本的 SHA256SUMS.txt 校验文件。安装包内置运行环境，首次使用内置浏览器时按需下载 Chromium。
 
 #### macOS 安装
 
-下载 macOS `.pkg` 安装包并按安装器提示完成安装。安装结束时会自动移除 `/Applications/Moisten.app` 的下载隔离标记，用户无需在终端执行命令。当前版本尚未经过 Apple Developer ID 签名与公证，macOS 仍可能显示未签名软件的安全提示。
+Apple 芯片 Mac 在 macOS 26 及以上可使用 [SwiftUI 原生版](native/README.md)。打开文件名含 `-native-macOS.dmg` 的安装盘，将 Moisten 拖入右侧的「应用程序」文件夹。使用 Qt 兼容版请选不含 native 的 DMG 或 PKG。两个版本的应用名相同，安装前请退出原应用。
+
+旧版 SwiftUI 用户请退出应用，手动安装文件名含 native 的 DMG。从 v2.5.0 起，原生版和 Qt 版分别更新。 Mac 应用采用临时签名，尚未经过 Apple Developer ID 签名与公证。系统可能提示无法验证开发者。
 
 ### 从源码运行
 
