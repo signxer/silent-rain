@@ -7,6 +7,75 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import urllib.request
+
+
+MIRROR = "https://v4.gh-proxy.org/"
+
+
+def verify_digest(archive, digest):
+    sha = hashlib.sha256()
+    with open(archive, "rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(block)
+    if sha.hexdigest() != digest:
+        raise ValueError("更新包 SHA-256 校验失败，原版本未更改。")
+
+
+def download_package(url, destination, *, size, digest, progress, cancelled, curl, validate):
+    """Try the mirror before GitHub. Only the official feed supplies size and SHA-256."""
+    target = Path(destination)
+    if not url.startswith("https://github.com/signxer/Moisten/releases/download/"):
+        raise ValueError("无效的更新包地址")
+    errors = []
+    for source, link, use_curl in (
+        ("镜像", MIRROR + url, False),
+        ("GitHub 直连", url, False),
+        ("GitHub 直连（系统 curl）", url, True),
+    ):
+        if cancelled():
+            return None
+        progress(source, 0, size)
+        try:
+            if use_curl:
+                if not curl(link, str(target)):
+                    raise RuntimeError("系统 curl 下载失败")
+            else:
+                request = urllib.request.Request(link, headers={"User-Agent": "Moisten", "Accept-Encoding": "identity"})
+                with urllib.request.urlopen(request, timeout=15 if link != url else 45) as response:
+                    if response.status != 200 or not response.geturl().startswith("https://"):
+                        raise RuntimeError("下载响应无效")
+                    length = int(response.headers.get("Content-Length", 0))
+                    if size and length and length != size:
+                        raise ValueError("更新包大小不符")
+                    total = size or length
+                    received = 0
+                    with target.open("wb") as stream:
+                        while not cancelled():
+                            block = response.read(128 * 1024)
+                            if not block:
+                                break
+                            received += len(block)
+                            if total and received > total:
+                                raise ValueError("更新包超过预期大小")
+                            stream.write(block)
+                            progress(source, received, total)
+                    if not cancelled() and total and received != total:
+                        raise ValueError("下载不完整")
+            if cancelled():
+                target.unlink(missing_ok=True)
+                return None
+            if size and target.stat().st_size != size:
+                raise ValueError("更新包大小不符")
+            if not validate(target):
+                raise ValueError("安装包格式无效")
+            if digest:
+                verify_digest(target, digest)
+            return source
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            errors.append(f"{source} · {exc}")
+    raise RuntimeError("下载失败，" + "；".join(errors))
 
 
 def stage_update(archive, installed, version, digest):
@@ -14,12 +83,7 @@ def stage_update(archive, installed, version, digest):
     root = Path(installed).resolve().parent
     if not (root / "_internal").is_dir():
         raise ValueError("首次升级到目录版，请从下载页获取并完整解压 Windows ZIP。")
-    sha = hashlib.sha256()
-    with open(archive, "rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            sha.update(block)
-    if sha.hexdigest() != digest:
-        raise ValueError("更新包 SHA-256 校验失败，原版本未更改。")
+    verify_digest(archive, digest)
     stage = Path(tempfile.mkdtemp(prefix=".moisten-update-", dir=root))
     try:
         with zipfile.ZipFile(archive) as bundle:

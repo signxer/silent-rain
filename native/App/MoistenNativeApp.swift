@@ -166,35 +166,39 @@ struct WorkspaceView: View {
     }
 
     private var compactSidebar: some View {
-        VStack(spacing: 6) {
-            Button {
-                withAnimation(reducedMotion ? nil : .snappy) { columns = .all }
-            } label: {
-                TideMark().scaleEffect(0.82)
-            }
-            .buttonStyle(.plain)
-            .help("展开侧边栏")
-            .accessibilityLabel("展开侧边栏")
-            SidebarPages(selection: $model.page, compact: true, hasUpdate: model.update?.needsUpdate == true)
-            Spacer()
-            Button {
-                Task {
-                    do { try await model.save(["theme_mode": theme == .dark ? "light" : "dark"]) }
-                    catch { themeError = error.localizedDescription }
+        GlassEffectContainer(spacing: 4) {
+            VStack(spacing: 12) {
+                Button {
+                    withAnimation(reducedMotion ? nil : .snappy) { columns = .all }
+                } label: {
+                    TideMark().scaleEffect(0.72).frame(width: 40, height: 40)
+                        .contentShape(.circle)
                 }
-            } label: {
-                Image(systemName: theme == .dark ? "sun.max" : "moon").frame(width: 32, height: 32)
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .help("展开侧边栏")
+                .accessibilityLabel("展开侧边栏")
+                SidebarPages(selection: $model.page, compact: true, hasUpdate: model.update?.needsUpdate == true)
+                Spacer()
+                Button {
+                    Task {
+                        do { try await model.save(["theme_mode": theme == .dark ? "light" : "dark"]) }
+                        catch { themeError = error.localizedDescription }
+                    }
+                } label: {
+                    Image(systemName: theme == .dark ? "sun.max" : "moon").frame(width: 38, height: 38)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .disabled(!model.connected)
+                .help("切换明暗外观")
+                .accessibilityLabel("切换明暗外观")
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .disabled(!model.connected)
-            .help("切换明暗外观")
-            .accessibilityLabel("切换明暗外观")
         }
         .padding(.vertical, 12)
         .frame(width: 58)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .trailing) { Divider() }
+        .background(Tide.canvas)
     }
 
     private var sidebar: some View {
@@ -319,10 +323,18 @@ struct SidebarPages: View {
             .padding(.horizontal, compact ? 0 : 10)
             .frame(width: compact ? 38 : nil, height: 36)
             .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
-            .background(Tide.accent.opacity(selected ? 0.15 : 0), in: .rect(cornerRadius: 11))
+            .background(Tide.accent.opacity(selected && !compact ? 0.15 : 0), in: .rect(cornerRadius: 11))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .glassEffect(compact ? .regular.tint(selected ? Tide.sea.opacity(0.3) : nil).interactive() : .identity,
+                     in: .circle)
+        .overlay(alignment: .topTrailing) {
+            if compact && updated {
+                Circle().fill(Tide.sea).frame(width: 7, height: 7)
+                    .padding(2).allowsHitTesting(false)
+            }
+        }
         .help(updated ? "外观与更新 · 新版本" : page.title)
         .accessibilityLabel(page.title)
         .accessibilityValue(updated ? "有新版本" : "")

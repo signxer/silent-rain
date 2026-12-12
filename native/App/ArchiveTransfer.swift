@@ -85,9 +85,105 @@ enum ArchiveTransfer {
         }
     }
 
-    static func download(_ url: URL, size: Int, destination: URL,
-                         progress: @Sendable (Double) async -> Void) async throws {
+    enum Source: String, Sendable {
+        case mirror = "镜像"
+        case direct = "GitHub 直连"
+    }
+
+    // The caller validates the canonical GitHub URL. Mirror only the bytes, never the digest.
+    @discardableResult
+    static func download(_ origin: URL, size: Int, digest: String, destination: URL,
+                         mirrorPrefix: String = "https://v4.gh-proxy.org/",
+                         progress: @Sendable (Source, Double) async -> Void) async throws -> Source {
         guard size > 0, size <= 1024 * chunk else { throw URLError(.dataLengthExceedsMaximum) }
+        guard let mirror = URL(string: mirrorPrefix + origin.absoluteString),
+              mirror.scheme == "https" else { throw URLError(.badURL) }
+        return try await verifiedDownload(size: size, digest: digest, destination: destination) { source, temp in
+            await progress(source, 0)
+            switch source {
+            case .mirror:
+                try await mirrorDownload(mirror, size: size, destination: temp) { await progress(source, $0) }
+            case .direct:
+                try await directDownload(origin, size: size, destination: temp) { await progress(source, $0) }
+            }
+        }
+    }
+
+    static func verifiedDownload(size: Int, digest: String, destination: URL,
+                                 receive: (Source, URL) async throws -> Void) async throws -> Source {
+        var errors = [String]()
+        for source in [Source.mirror, .direct] {
+            try Task.checkCancellation()
+            let temp = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            do {
+                try await receive(source, temp)
+                try Task.checkCancellation()
+                try UpdateInstaller.verifyArchive(temp, digest: digest, size: size)
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                errors.append("\(source.rawValue) · \(error.localizedDescription)")
+                continue
+            }
+            try Task.checkCancellation()
+            try FileManager.default.moveItem(at: temp, to: destination)
+            return source
+        }
+        throw NativeRelease.Failure(message: errors.joined(separator: "\n"))
+    }
+
+    // A single streaming GET avoids the mirror's per-range latency. Keep progress
+    // ordered so late mirror callbacks cannot overwrite the direct download UI.
+    private final class MirrorProgress: NSObject, URLSessionDownloadDelegate {
+        let size: Int64
+        let updates: AsyncStream<Double>.Continuation
+
+        init(size: Int, updates: AsyncStream<Double>.Continuation) {
+            self.size = Int64(size)
+            self.updates = updates
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didFinishDownloadingTo location: URL) {}
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                        totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > size || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite != size) {
+                downloadTask.cancel()
+            } else if totalBytesWritten < size {
+                updates.yield(Double(totalBytesWritten) / Double(size))
+            }
+        }
+    }
+
+    private static func mirrorDownload(_ url: URL, size: Int, destination: URL,
+                                       progress: @Sendable (Double) async -> Void) async throws {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let (events, updates) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let delegate = MirrorProgress(size: size, updates: updates)
+        async let report: Void = {
+            var last = 0
+            for await fraction in events where Int(fraction * 100) > last {
+                last = Int(fraction * 100)
+                await progress(fraction)
+            }
+        }()
+        defer { updates.finish() }
+        let (file, response) = try await URLSession.shared.download(for: request, delegate: delegate)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https"
+        else { throw URLError(.badServerResponse) }
+        try FileManager.default.moveItem(at: file, to: destination)
+        updates.finish()
+        await report
+        await progress(1)
+    }
+
+    private static func directDownload(_ url: URL, size: Int, destination: URL,
+                                       progress: @Sendable (Double) async -> Void) async throws {
         let start = ContinuousClock.now
         let first = try await fetch(url, offset: 0, size: size)
         let slowConnection = start.duration(to: .now) > .seconds(5)

@@ -109,6 +109,42 @@ extension UpdateTests {
         XCTAssertThrowsError(try ArchiveTransfer.validate(full, data: data, offset: start, size: count))
     }
 
+    func testBadMirrorIsDiscardedBeforeDirectDownload() async throws {
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        for invalid in ["x", "bad"] {
+            var mirrorTemp: URL?
+            let result = try await ArchiveTransfer.verifiedDownload(size: 3, digest: digest, destination: destination) {
+                source, temp in
+                switch source {
+                case .mirror:
+                    mirrorTemp = temp
+                    try Data(invalid.utf8).write(to: temp)
+                case .direct:
+                    let old = try XCTUnwrap(mirrorTemp)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+                    try Data("abc".utf8).write(to: temp)
+                }
+            }
+            XCTAssertEqual(result, .direct)
+            XCTAssertEqual(try Data(contentsOf: destination), Data("abc".utf8))
+            try FileManager.default.removeItem(at: destination)
+        }
+    }
+
+    func testCancelledMirrorDoesNotRetryOrPublish() async throws {
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            _ = try await ArchiveTransfer.verifiedDownload(size: 3, digest: "", destination: destination) { source, _ in
+                XCTAssertEqual(source, .mirror)
+                throw CancellationError()
+            }
+            XCTFail("Cancellation was ignored")
+        } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
     @MainActor
     func testLiveArchiveTransfer() async throws {
         guard let output = ProcessInfo.processInfo.environment["MOISTEN_DOWNLOAD_TEST_ZIP"] else {
@@ -118,7 +154,22 @@ extension UpdateTests {
         let link = try XCTUnwrap(info.preferredDownloadURL.flatMap(URL.init(string:)))
         let temp = URL(fileURLWithPath: output)
         print(link.absoluteString)
-        try await ArchiveTransfer.download(link, size: info.size, destination: temp) { _ in }
+        let failMirror = ProcessInfo.processInfo.environment["MOISTEN_TEST_MIRROR_FAILURE"] == "1"
+        let source: ArchiveTransfer.Source
+        if failMirror {
+            source = try await ArchiveTransfer.download(link, size: info.size, digest: info.digest,
+                destination: temp, mirrorPrefix: "https://127.0.0.1:1/") { source, fraction in
+                    if fraction == 0 { print("Starting \(source.rawValue)") }
+                }
+            XCTAssertEqual(source, .direct)
+        } else {
+            source = try await ArchiveTransfer.download(link, size: info.size, digest: info.digest,
+                destination: temp) { source, fraction in
+                    if fraction == 0 { print("Starting \(source.rawValue)") }
+                }
+            XCTAssertEqual(source, .mirror)
+        }
+        print("Verified \(source.rawValue) · \(info.size) bytes · \(info.digest)")
         try UpdateInstaller.verifyArchive(temp, digest: info.digest, size: info.size)
     }
 }

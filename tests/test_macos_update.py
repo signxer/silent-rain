@@ -317,7 +317,7 @@ class DownloadValidationWiringTests(unittest.TestCase):
         with open(gui.__file__, encoding="utf-8") as fh:
             source = fh.read()
         self.assertNotIn("_looks_like_executable(", source)
-        self.assertIn("_looks_like_installer(download_path)", source)
+        self.assertIn("validate=_looks_like_installer", source)
 
 
 class UpdateQuitFlowTests(unittest.TestCase):

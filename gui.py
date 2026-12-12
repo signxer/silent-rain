@@ -8,7 +8,6 @@ import shlex
 import subprocess
 import time
 import urllib.request
-import urllib.error
 import platform
 import sys
 import threading
@@ -49,7 +48,7 @@ from qfluentwidgets import (
 
 from flux_qt import ParticleCard
 from log_dock import LogDock
-from windows_update import stage_update, schedule_update
+from windows_update import download_package, stage_update, schedule_update
 from ui_theme import (
     BrandMark, BrandNavigationWidget, PageHeader, StepBar, SurfaceCard,
     RoundedGradientProgressBar, apply_theme, normalize_theme_mode, style_moisten_dialog,
@@ -468,54 +467,6 @@ RESTART_FORCE_TIMEOUT = 90
 RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
 REPO_NAME = "signxer/Moisten"
 
-# GitHub 加速代理（前缀拼接即可加速公开资源）。
-# 国内直连 github.com / raw.githubusercontent.com 经常超时，因此默认走加速节点，不通再退回直连。
-GH_PROXY_PREFIXES = ("https://v4.gh-proxy.org/", "https://gh-proxy.org/")
-_GITHUB_HOSTS = ("https://github.com/", "https://raw.githubusercontent.com/",
-                 "https://api.github.com/", "https://objects.githubusercontent.com/")
-
-
-def with_gh_proxies(url: str) -> list:
-    """返回该 URL 的候选地址：加速节点优先，GitHub 直连兜底。
-
-    非 GitHub 资源（如 GitHub Pages）不加代理，原样返回。
-    """
-    if not url or not url.startswith(_GITHUB_HOSTS):
-        return [url]
-    return [p + url for p in GH_PROXY_PREFIXES] + [url]
-
-
-def _probe_download_url(url: str, timeout: float = 8.0) -> bool:
-    """轻量探测下载源是否可达：拿到任何 HTTP 响应都算通，只有网络错误算不通。
-
-    死节点上直接丢一个大文件下载会卡满超时，所以先用 HEAD 探一下。
-    """
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Moisten"}, method="HEAD")
-        urllib.request.urlopen(req, timeout=timeout).close()
-        return True
-    except urllib.error.HTTPError:
-        return True  # 有响应（例如 405 不支持 HEAD）说明链路是通的
-    except Exception:
-        return False
-
-
-def _download_source_label(url: str) -> str:
-    """给下载源起个用户能看懂的名字（进度框里显示）"""
-    for prefix in GH_PROXY_PREFIXES:
-        if url.startswith(prefix):
-            return f"加速节点 {prefix.split('//', 1)[-1].strip('/')}"
-    return "GitHub 直连"
-
-
-def update_download_candidates(url: str, probe=None) -> list:
-    """下载候选顺序：可达的加速节点 → 可达的直连 → 其余（保证顺序里仍有兜底）。"""
-    probe = probe or _probe_download_url
-    ordered = with_gh_proxies(url)
-    reachable = [u for u in ordered if probe(u)]
-    return reachable + [u for u in ordered if u not in reachable]
-
-
 def _ver_tuple(v):
     """版本号转数字元组用于比较（1.10.0 > 1.7.0）"""
     parts = []
@@ -626,7 +577,8 @@ def _download_via_system_curl(url: str, dest: str, timeout: int = 600) -> bool:
     import subprocess
     try:
         proc = subprocess.run(
-            ["curl", "-fL", "--max-time", str(timeout),
+            ["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+             "--connect-timeout", "15", "--max-time", str(timeout),
              "-A", "Moisten", "-o", dest, url],
             capture_output=True, text=True, timeout=timeout + 10,
             **_curl_hidden_kwargs(),
@@ -694,12 +646,15 @@ def check_for_update():
         fname = asset.get("file", "")
         if name == "Windows-zip":
             if (not re.fullmatch(r"\d+\.\d+\.\d+", latest)
+                    or data.get("tag") != "v" + latest
                     or fname != f"Moisten-{latest}-Windows.zip"
+                    or type(asset.get("size")) is not int or not 0 < asset["size"] <= 1024 ** 3
                     or not re.fullmatch("[a-f0-9]{64}", str(asset.get("sha256")))):
                 continue
+            download_urls["Windows-size"] = asset["size"]
             download_urls["Windows-sha256"] = asset["sha256"]
             download_urls["Windows-version"] = latest
-        if fname:
+        if fname and name in ("Windows-zip", "macOS-zip", "macOS"):
             download_urls[name] = f"https://github.com/{REPO_NAME}/releases/download/{data.get('tag', '')}/{fname}"
     # 数字比较：仅当线上版本严格更新才提示（避免 dev 版本被提示降级）
     if latest and _ver_tuple(latest) > _ver_tuple(CURRENT_VERSION):
@@ -4580,7 +4535,7 @@ class MainWindow(_BaseWindow):
         # 选择对应平台的下载链接
         if _plat.system() == "Windows":
             url = download_urls.get("Windows-zip", "")
-            if not getattr(sys, "frozen", False) or not download_urls.get("Windows-sha256"):
+            if not (getattr(sys, "frozen", False) and download_urls.get("Windows-sha256") and download_urls.get("Windows-size")):
                 url = ""
         else:
             # macOS 优先 .zip（免密替换），没有则退回 .pkg（需授权）
@@ -4641,91 +4596,31 @@ class MainWindow(_BaseWindow):
             import shutil
             download_dir = None
             import tempfile as _tf
-            import time as _tm
             from PySide6.QtCore import QMetaObject, Q_ARG
             try:
                 filename = url.split("/")[-1]
                 download_dir = _tf.mkdtemp(prefix="Moisten-")
                 download_path = os.path.join(download_dir, filename)
 
-                # 候选下载源：gh-proxy 加速节点优先（国内直连 GitHub 经常超时），
-                # 加速不通再退回直连；先 HEAD 探测一次，避免在死节点上空等超时
-                candidates = update_download_candidates(url)
-                if not candidates:
-                    raise RuntimeError("下载地址无效")
+                def progress(source, received, total):
+                    if cancel_flag[0]:
+                        return
+                    pct = int(received * 100 / total) if total else 0
+                    text = f"{source} · 正在连接…" if not received else f"{source} · 已下载 {received / 1048576:.1f} MB"
+                    if received and total:
+                        text += f" / {total / 1048576:.1f} MB ({pct}%)"
+                    QMetaObject.invokeMethod(progress_bar, "setValue", Qt.QueuedConnection, Q_ARG(int, pct))
+                    QMetaObject.invokeMethod(lbl_status, "setText", Qt.QueuedConnection, Q_ARG(str, text))
 
-                # 下载 + 完整性校验（大小一致 + 可执行文件头），失败自动重试/换源
-                ok = False
-                last_err = ""
-                for dl_url in candidates:
-                    source = _download_source_label(dl_url)
-                    QMetaObject.invokeMethod(lbl_status, "setText", Qt.QueuedConnection,
-                                             Q_ARG(str, f"{source}：正在连接..."))
-                    for attempt in range(3):
-                        if cancel_flag[0]:
-                            return
-                        try:
-                            req = urllib.request.Request(dl_url, headers={"User-Agent": "Moisten"})
-                            with urllib.request.urlopen(req, timeout=300) as resp:
-                                total = int(resp.headers.get("Content-Length", 0))
-                                downloaded = 0
-                                with open(download_path, "wb") as f:
-                                    while True:
-                                        if cancel_flag[0]:
-                                            return
-                                        chunk = resp.read(8192)
-                                        if not chunk:
-                                            break
-                                        f.write(chunk)
-                                        downloaded += len(chunk)
-                                        if total > 0:
-                                            pct = int(downloaded / total * 100)
-                                            size_mb = downloaded / 1024 / 1024
-                                            total_mb = total / 1024 / 1024
-                                            QMetaObject.invokeMethod(progress_bar, "setValue", Qt.QueuedConnection, Q_ARG(int, pct))
-                                            QMetaObject.invokeMethod(lbl_status, "setText", Qt.QueuedConnection, Q_ARG(str, f"已下载 {size_mb:.1f} / {total_mb:.1f} MB ({pct}%)"))
-                            # 完整性校验：拦截代理错误页/截断文件
-                            if total > 0 and downloaded != total:
-                                raise RuntimeError(f"下载不完整（{downloaded}/{total} 字节），已中止")
-                            if not _looks_like_installer(download_path):
-                                raise RuntimeError("下载文件校验失败（非有效安装包，下载源可能返回了错误页）")
-                            ok = True
-                            break
-                        except Exception as e:
-                            last_err = str(e)
-                            try:
-                                os.remove(download_path)
-                            except Exception:
-                                pass
-                            _tm.sleep(2)
-                    if ok:
-                        break
-                    # urllib 三次都失败：改用系统 curl 再下一次（与清单获取同因兜底）
-                    QMetaObject.invokeMethod(
-                        lbl_status, "setText", Qt.QueuedConnection,
-                        Q_ARG(str, f"{source}：改用它路下载..."))
-                    try:
-                        if _download_via_system_curl(dl_url, download_path):
-                            if _looks_like_installer(download_path):
-                                ok = True
-                                QMetaObject.invokeMethod(
-                                    progress_bar, "setValue", Qt.QueuedConnection,
-                                    Q_ARG(int, 100))
-                                QMetaObject.invokeMethod(
-                                    lbl_status, "setText", Qt.QueuedConnection,
-                                    Q_ARG(str, f"{source}：已下载完成"))
-                                break
-                            last_err = "curl 下载的文件校验失败"
-                            try:
-                                os.remove(download_path)
-                            except Exception:
-                                pass
-                    except Exception as e:
-                        last_err = f"curl 兜底失败: {e}"
-                if not ok:
-                    tried = "、".join(_download_source_label(u) for u in candidates)
-                    raise RuntimeError(f"下载失败（已尝试 {tried}）: {last_err}")
-
+                windows = sys.platform == "win32"
+                source = download_package(
+                    url, download_path, size=download_urls["Windows-size"] if windows else 0,
+                    digest=download_urls["Windows-sha256"] if windows else None,
+                    progress=progress, cancelled=lambda: cancel_flag[0],
+                    curl=_download_via_system_curl, validate=_looks_like_installer,
+                )
+                if not source or cancel_flag[0]:
+                    return
                 QMetaObject.invokeMethod(lbl_status, "setText", Qt.QueuedConnection, Q_ARG(str, "下载完成，正在安装..."))
                 QMetaObject.invokeMethod(progress_bar, "setValue", Qt.QueuedConnection, Q_ARG(int, 100))
                 if cancel_flag[0]:

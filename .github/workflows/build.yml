@@ -173,3 +173,28 @@ jobs:
           done
           echo "::error::Installed app could not resolve its own published archive"
           exit 1
+
+  verify-windows-network:
+    needs: release
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: Download and stage the published ZIP with normal and unavailable mirrors
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONIOENCODING: utf-8
+          QT_QPA_PLATFORM: offscreen
+          MOISTEN_LIVE_WINDOWS_FEED: published-feed.json
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements.txt pillow pyyaml
+          gh api "repos/$RELEASE_REPO/contents/releases.json" --jq .content | base64 --decode > published-feed.json
+          python -c "import json,pathlib; assert json.load(open('published-feed.json',encoding='utf-8'))['tag']=='v'+pathlib.Path('VERSION').read_text().strip()"
+          python -m unittest discover -s tests -p test_update_download.py -v

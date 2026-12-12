@@ -198,15 +198,15 @@ final class UpdateInstaller: ObservableObject {
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
             defer { try? FileManager.default.removeItem(at: temp) }
             do {
-                try await ArchiveTransfer.download(link, size: size, destination: temp) { fraction in
+                try await ArchiveTransfer.download(link, size: size, digest: digest, destination: temp) { source, fraction in
                     await MainActor.run {
                         self.progress = fraction * 0.9
-                        self.status = "正在下载更新包 · \(Int(fraction * 100))%"
+                        self.status = fraction == 1 ? "正在验证更新包…" :
+                            "\(source.rawValue) · 正在下载更新包 \(Int(fraction * 100))%"
                     }
                 }
-                status = "正在验证更新包…"
+                status = "正在安装更新…"
                 try await Task.detached(priority: .userInitiated) {
-                    try Self.verifyArchive(temp, digest: digest, size: size)
                     try Self.replaceApp(at: app, with: temp, expectedVersion: version)
                 }.value
                 progress = 1
