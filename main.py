@@ -6486,16 +6486,16 @@ class AutoLearner:
         producer: async callable(queue) —— 后台采集协程，与学习**并行**跑，
                   持续把新任务投进队列。fetch_more_callback 只在 worker 空闲时
                   才被调用，学得慢就会出现"学了 2 门就再也不报名了"""
+        report = log_callback or (lambda message, style: console.print(message, style=style))
         if not all_tasks:
-            console.print("没有需要学习的课程", style="green")
+            report("没有需要学习的课程", "green")
             return set()
 
         # 开局就把配置的线程全部拉起来待命，而不是按"初始任务数"截断：
         # 课程池是边学边补的，截断会让后补进来的课没人学（线程数不会再涨）。
         # 池子涨到几门，就立刻有几门被空闲线程接走。
         num_workers = max(1, min(int(self.workers or 1), len(self.pages) or 1))
-        console.print(f"\n[bold]启动 {num_workers} 个工作线程，"
-                      f"当前 {len(all_tasks)} 门课程（后续边学边补）[/bold]")
+        report(f"启动 {num_workers} 个工作线程，当前 {len(all_tasks)} 门课程（后续边学边补）", "bold blue")
 
         # 共享的线程状态（用于Live表格显示）
         worker_status = {}
@@ -6735,7 +6735,7 @@ class AutoLearner:
                 seen_courses.add(dedup_key)
             course_queue.put_nowait((*t, 0))  # (ws_id, cidx, course, ws_title, retry)
         if dedup_count > 0:
-            console.print(f"  去重: 跳过 {dedup_count} 门重复课程", style="yellow")
+            report(f"去重：跳过 {dedup_count} 门重复课程", "yellow")
 
         def retry_task(ws_id, cidx, course, ws_title, retry, wid):
             """失败任务放回队列重试（wid 显式传入，避免闭包引用到错误 worker）"""

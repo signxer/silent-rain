@@ -102,9 +102,10 @@ class CourseCounterTests(unittest.IsolatedAsyncioTestCase):
         page.expect_event.return_value.__aenter__.return_value.value = pending
         self.learner.find_and_play_video = AsyncMock(return_value=True)
         tasks = [("ws", i, {"title": title, "hours": "1 学时"}, "班") for i, title in enumerate(["第一门","第二门"])]
-        with patch.object(self.learner, "mark_workshop_completed"):
+        with patch.object(self.learner, "mark_workshop_completed"), patch("main.console.print") as output:
             await asyncio.wait_for(self.learner.parallel_learn_courses(
                 tasks, {}, progress_callback=lambda _: None, log_callback=lambda *_: None), timeout=3)
+        output.assert_not_called()
         self.assertEqual(self.learner.last_stats, (1, 0))
         self.learner.find_and_play_video.assert_awaited_once()
         self.learner._get_study_hours.assert_not_awaited()
