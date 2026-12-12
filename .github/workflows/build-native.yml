@@ -31,12 +31,11 @@ jobs:
       - name: Resolve version
         id: version
         run: |
-          VERSION="${{ github.ref_name }}"
-          VERSION="${VERSION#native-v}"
-          VERSION="${VERSION#v}"
-          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
-            VERSION="$(cat VERSION)"
+          VERSION="$(cat VERSION)"
+          if [[ "$GITHUB_REF" == refs/tags/native-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#native-v}"
           fi
+          [[ "$VERSION" =~ ^[0-9]+([.][0-9]+){1,2}$ ]]
           echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
           echo "构建版本: ${VERSION}"
 
@@ -50,6 +49,9 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install pyinstaller
           python3 -m pip install -r requirements.txt
+
+      - name: Run desktop regression tests
+        run: python3 -m unittest discover -s tests -v
 
       - name: Build engine (standalone executable)
         # 引擎被打成单文件可执行，内含 Python 运行时与 playwright/rich 等依赖，
@@ -79,9 +81,11 @@ jobs:
           ENG="$(pwd)/native/Engine/dist/MoistenEngine"
           OUT=$(printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"engine.version"}' \
-            '{"jsonrpc":"2.0","id":2,"method":"engine.shutdown"}' | "$ENG" 2>/dev/null)
+            '{"jsonrpc":"2.0","id":2,"method":"input.parse_urls","params":{"text":"https://u.ccb.com/course/#/course?id=abc"}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"engine.shutdown"}' | "$ENG" 2>/dev/null)
           echo "$OUT"
           echo "$OUT" | grep -q '"version"' || { echo "::error::engine.version 未返回"; exit 1; }
+          echo "$OUT" | grep -q '"invalid": 0' || { echo "::error::共享学习编排未打包"; exit 1; }
           # 版本必须是真实版本号，不能是 dev
           echo "$OUT" | grep -q '"version": *"dev"' && { echo "::error::引擎版本回退为 dev"; exit 1; } || true
 
@@ -114,6 +118,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run SwiftUI model tests
+        run: swift test --package-path native
+
       - name: Build native app
         run: |
           cd native
@@ -130,9 +137,9 @@ jobs:
             "$APP/Contents/Frameworks"
 
           # Swift 可执行
-          BIN=$(find native/.build -name MoistenNative -type f -perm +111 | head -1)
+          BIN="$(cd native && swift build -c release --show-bin-path)/MoistenNative"
           echo "Swift 二进制: $BIN"
-          test -n "$BIN" || { echo "::error::未找到 Swift 产物"; exit 1; }
+          test -x "$BIN" || { echo "::error::未找到 Swift 产物"; exit 1; }
           cp "$BIN" "$APP/Contents/MacOS/MoistenNative"
 
           # 引擎可执行
@@ -140,8 +147,8 @@ jobs:
           chmod +x "$APP/Contents/Resources/engine/MoistenEngine"
 
           # 图标
-          cp icon.icns "$APP/Contents/Resources/icon.icns" 2>/dev/null || true
-          cp icon.png  "$APP/Contents/Resources/icon.png"  2>/dev/null || true
+          cp icon.icns "$APP/Contents/Resources/icon.icns"
+          cp icon.png  "$APP/Contents/Resources/icon.png"
 
           # Info.plist
           cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -165,7 +172,8 @@ jobs:
           /usr/bin/sed -i '' "s/__VERSION__/${{ steps.version.outputs.VERSION }}/g" "$APP/Contents/Info.plist"
           plutil -lint "$APP/Contents/Info.plist"
 
-          codesign --force --deep --sign - "$APP" || true
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
           du -sh "$APP"
 
       - name: Package .zip
@@ -175,11 +183,19 @@ jobs:
             "Moisten-${{ steps.version.outputs.VERSION }}-native-macOS.zip"
           ls -lh *.zip
 
+      - name: Package and verify drag-to-install DMG
+        run: |
+          brew install create-dmg || true
+          bash native/Engine/package_dmg.sh "${{ steps.version.outputs.VERSION }}"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: native-macos
-          path: dist/*.zip
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
           retention-days: 7
 
       - name: Publish release
@@ -189,4 +205,6 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Moisten Native ${{ steps.version.outputs.VERSION }}
           generate_release_notes: true
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*.dmg

@@ -1,0 +1,71 @@
+import XCTest
+@testable import MoistenNative
+
+final class WorkspaceTests: XCTestCase {
+    func testSavedLegacyGoalAndNewSettings() {
+        var settings = WorkspaceConfiguration(fields: ["study_goal": 8.5, "goal_type": "central"])
+        XCTAssertEqual(settings.goal(.central).value, 8.5)
+        XCTAssertTrue(settings.configured)
+        XCTAssertFalse(settings.hasRuntimeSettings)
+        settings.fields["workers"] = 22
+        settings.fields["online_source"] = "required"
+        XCTAssertEqual(settings.workers, 20)
+        XCTAssertFalse(settings.goal(.central).isEnabled)
+        XCTAssertTrue(settings.goal(.online).isEnabled)
+    }
+
+    func testGoalRoundTripAndSkippedPhase() {
+        let settings = WorkspaceConfiguration(fields: ["central_goal": 2.25, "central_mode": "remain"])
+        let restored = WorkspaceConfiguration(fields: settings.goal(.central).patch(.central))
+        XCTAssertEqual(restored.goal(.central).value, 2.25)
+        XCTAssertEqual(restored.goal(.central).mode, .remain)
+        XCTAssertFalse(restored.goal(.online).isEnabled)
+    }
+
+    func testManualStartupRequiresLinksAndCorrectLoginMode() {
+        var settings = WorkspaceConfiguration(fields: ["mode": "manual", "central_goal": 8])
+        XCTAssertFalse(settings.configured)
+        settings.fields["manual_urls"] = ["https://u.ccb.com/course/#/course?id=abc"]
+        XCTAssertTrue(settings.configured)
+        XCTAssertFalse(AccountSettings(["username": "demo"]).configured)
+        XCTAssertTrue(AccountSettings(["username": "demo", "auto_login": false]).configured)
+        XCTAssertTrue(AccountSettings(["username": "demo", "has_password": true]).configured)
+    }
+
+    func testWorkerKeepsReportedETAAndResetsEstimatesForNextCourse() throws {
+        let first = try XCTUnwrap(WorkerSnapshot(["wid": 1, "course": "A", "progress": "42.5%", "eta": "剩 3 分钟"], previous: nil))
+        XCTAssertEqual(first.progress, 42.5)
+        XCTAssertEqual(first.eta, "剩 3 分钟")
+        let next = try XCTUnwrap(WorkerSnapshot(["wid": 1, "course": "B", "status": "学习中"], previous: first))
+        XCTAssertNil(next.progress)
+        XCTAssertEqual(next.eta, "计算中")
+        XCTAssertNil(numeric("NaN"))
+        XCTAssertEqual(numeric(0), 0)
+    }
+
+    func testInterleavedWorkerEventsAndLogBadge() async {
+        await MainActor.run {
+            let model = WorkspaceModel()
+            model.receive("engine.hours", ["central": 20.0, "online": 16.0])
+            model.receive("engine.goal", ["phase": "central", "target": 24.0, "baseline": 20.0])
+            model.receive("engine.goal", ["phase": "online", "target": 0.0, "baseline": 16.0])
+            model.receive("engine.hours", ["central": 22.5, "online": 16.0])
+            XCTAssertNil(model.goals[.online])
+            XCTAssertEqual(model.progress, 0.625)
+            XCTAssertEqual(model.earnedHours, 2.5)
+            model.receive("engine.progress", ["wid": 0, "course": "A", "progress": "68%"])
+            model.receive("engine.progress", ["run_id": "stale", "wid": 0, "course": "B"])
+            XCTAssertEqual(model.focusWorker?.title, "A")
+            XCTAssertEqual(model.progress, 0.625)
+            model.receive("engine.log", ["text": "sample"])
+            XCTAssertEqual(model.unreadLogs, 1)
+            model.showLogs = true
+            XCTAssertEqual(model.unreadLogs, 0)
+            model.page = .account
+            model.receive("engine.log", ["text": "next"])
+            XCTAssertEqual(model.unreadLogs, 1)
+            model.page = .dashboard
+            XCTAssertEqual(model.unreadLogs, 0)
+        }
+    }
+}

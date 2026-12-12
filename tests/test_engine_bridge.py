@@ -5,11 +5,14 @@
 事件必须无 id、未知方法返回 -32601。
 """
 import io
+import asyncio
 import json
 import os
 import sys
+import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
@@ -369,6 +372,194 @@ class AsyncRunnerTests(unittest.TestCase):
             self.assertEqual(a, b, "必须复用同一事件循环（否则浏览器状态会丢）")
         finally:
             runner.stop()
+
+
+class NativeLearningRunTests(unittest.TestCase):
+    def test_workshop_pager_gets_an_independent_browser_tab(self):
+        from types import SimpleNamespace
+        from learning_workflow import _learn_central
+
+        worker_page = object()
+        pager = SimpleNamespace(close=AsyncMock())
+        learner = SimpleNamespace(pages=[worker_page], context=SimpleNamespace(new_page=AsyncMock(return_value=pager)))
+        with patch("learning_workflow._learn_central_on_page", new_callable=AsyncMock) as phase:
+            asyncio.run(_learn_central(
+                learner, threading.Event(), AsyncMock(), lambda _: None, lambda _: None,
+                lambda *_: None, [], 1,
+            ))
+        self.assertIs(phase.await_args.args[1], pager)
+        self.assertIsNot(phase.await_args.args[1], worker_page)
+        pager.close.assert_awaited_once()
+
+    def test_required_and_difference_goals_share_the_same_phase_order(self):
+        from types import SimpleNamespace
+        from learning_workflow import run_learning
+
+        learner = SimpleNamespace(workers=5, last_stats=(0, 0))
+        learner._get_study_hours = AsyncMock(return_value={
+            "central": 15, "online": 9, "required_central": 24, "required_online": 0,
+        })
+        targets = []
+
+        async def central(working_learner, *_):
+            targets.append((working_learner.goal_type, working_learner.study_goal))
+            working_learner.last_stats = (2, 0)
+            return True
+
+        async def online(*_, **__):
+            targets.append((learner.goal_type, learner.study_goal))
+            learner.last_stats = (1, 0)
+            return True
+
+        learner.learn_course_list = online
+        events = []
+        config = {"central_source": "required", "online_goal": 6, "online_mode": "remain"}
+        with patch("learning_workflow._learn_central", central):
+            result = asyncio.run(run_learning(
+                learner, config, stop=threading.Event(), ask=AsyncMock(),
+                event=lambda name, data: events.append((name, data)),
+                progress=lambda _: None, hours=lambda _: None, log=lambda *_: None, save=lambda _: None,
+            ))
+        self.assertEqual(targets, [("central", 24), ("online", 15)])
+        self.assertEqual(result, {"status": "completed", "success": 3, "failed": 0})
+        self.assertEqual([data["target"] for kind, data in events if kind == "goal"], [24, 15])
+
+    def test_workshop_checkpoint_keeps_online_progress(self):
+        from pathlib import Path
+        from main import AutoLearner
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "progress.json"
+            with patch("main.PROGRESS_PATH", str(path)):
+                learner = AutoLearner()
+                learner.mark_course_completed("在线课程", "online-id")
+                learner.mark_workshop_completed("completed-workshop")
+                self.assertEqual(learner.save_workshop_page(4), {"completed-workshop"})
+                progress = learner.load_progress()
+                self.assertEqual(progress["last_page"], 4)
+                self.assertEqual(progress["completed_course_keys"], ["online-id"])
+                self.assertEqual(progress["completed_ws_ids"], ["completed-workshop"])
+
+    def test_stop_and_prompt_replies_are_handled_during_learning(self):
+        from pathlib import Path
+
+        out = io.StringIO()
+        bridge = engine_bridge.EngineBridge(stdin=io.StringIO(), stdout=out)
+        prompt_ready = threading.Event()
+        first_reply = threading.Event()
+        decisions = []
+
+        class Learner:
+            workers = 2
+            last_stats = (0, 0)
+            pages = [object()]
+
+            def __init__(self, **_):
+                pass
+
+            def load_user_credentials(self):
+                return None
+
+            def apply_exam_settings(self, _):
+                pass
+
+            async def init(self, **_):
+                pass
+
+            async def login(self, **_):
+                pass
+
+            async def current_user_name(self, _):
+                return "测试"
+
+            async def _get_study_hours(self, **_):
+                return {"central": 3, "online": 5}
+
+            async def learn_from_urls(self, urls, workers, progress, hours, log):
+                progress({"wid": 1, "course": "测试课程", "progress": "32%", "eta": "5 分钟"})
+                progress({"manual_done": 1, "manual_total": 2, "manual_status": "学习中"})
+                decisions.append(await self.exam_retry_hook("考试 A", "未通过"))
+                first_reply.set()
+                decisions.append(await self.exam_confirm_unanswered_hook("考试 B", 1, 3))
+
+            async def close(self):
+                pass
+
+        def request(method, params, req_id):
+            bridge.handle_line(json.dumps({"id": req_id, "method": method, "params": params}))
+            return next(message for message in messages() if message.get("id") == req_id)
+
+        def messages():
+            return [json.loads(line) for line in out.getvalue().splitlines()]
+
+        def emit(method, params):
+            original_emit(method, params)
+            if method == "engine.prompt":
+                prompt_ready.set()
+
+        original_emit = bridge.emit
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = str(Path(directory) / "settings.json")
+            with open(config_path, "w", encoding="utf-8") as file:
+                json.dump({"mode": "manual", "workers": 2, "username": "fixture", "password": "fixture",
+                           "manual_urls": ["https://u.ccb.com/course/#/course?id=abc"]}, file)
+            with patch.dict(os.environ, {"MOISTEN_CONFIG_PATH": config_path}), \
+                 patch("main.AutoLearner", Learner), patch.object(bridge, "emit", emit):
+                try:
+                    self.assertTrue(request("learner.start", {"run_id": "run"}, 1)["result"]["accepted"])
+                    run = bridge._native_run
+                    self.assertTrue(prompt_ready.wait(5))
+                    prompt_ready.clear()
+                    prompt = next(item["params"] for item in messages() if item.get("method") == "engine.prompt")
+                    self.assertIn("error", request("learner.start", {"run_id": "other"}, 2))
+                    reply = {"run_id": "run", "prompt_id": prompt["prompt_id"], "value": True}
+                    self.assertTrue(request("learner.prompt_reply", reply, 3)["result"]["accepted"])
+                    self.assertTrue(first_reply.wait(5))
+                    self.assertTrue(prompt_ready.wait(5))
+                    self.assertFalse(request("learner.prompt_reply", reply, 4)["result"]["accepted"])
+                    self.assertTrue(request("learner.cancel", {"run_id": "run"}, 5)["result"]["cancelling"])
+                    run.finished.result(timeout=5)
+                    worker, manual = [item["params"] for item in messages() if item.get("method") == "engine.progress"]
+                    self.assertEqual((worker["wid"], worker["progress"], manual["manual_total"]), (1, "32%", 2))
+                    result = next(item["params"] for item in messages() if item.get("method") == "engine.finished")
+                    self.assertEqual(result["status"], "stopped")
+                    self.assertEqual(decisions, [True, False])
+                    self.assertIsNone(bridge._native_run)
+                finally:
+                    active = bridge._native_run
+                    if active is not None:
+                        bridge._m_learner_cancel({})
+                        active.finished.result(timeout=5)
+                    bridge._runner.stop()
+
+    def test_concurrent_prompts_resolve_independently(self):
+        async def exercise():
+            emitted = []
+            run = engine_bridge.LearningRun("run", lambda method, payload: emitted.append((method, payload)))
+            first = asyncio.create_task(run.ask("exam_retry", {"name": "A"}, 1, False))
+            second = asyncio.create_task(run.ask("exam_passed", {"name": "B"}, 1, False))
+            await asyncio.sleep(0)
+            first_id, second_id = [payload["prompt_id"] for method, payload in emitted if method == "prompt"]
+            self.assertNotEqual(first_id, second_id)
+            self.assertTrue(run.reply(second_id, True))
+            self.assertTrue(run.reply(first_id, False))
+            self.assertFalse(await first)
+            self.assertTrue(await second)
+            self.assertFalse(run.reply(first_id, True))
+
+        asyncio.run(exercise())
+
+    def test_native_update_ignores_other_channels_and_missing_zip(self):
+        bridge = engine_bridge.EngineBridge(stdout=io.StringIO())
+        releases = [
+            {"tag_name": "v99.0.0", "assets": []},
+            {"tag_name": "native-v9.0.0", "assets": []},
+            {"tag_name": "native-v3.0.0", "assets": [{"name": "Moisten-3.0.0-native-macOS.zip"}]},
+        ]
+        with patch.object(bridge, "_curl_json", return_value=releases):
+            update = bridge._m_update_check({"channel": "native", "current": "2.4.41"})
+        self.assertTrue(update["needs_update"])
+        self.assertIn("/native-v3.0.0/", update["assets"][0]["url"])
 
 
 class NativeSelfUpdateTests(unittest.TestCase):

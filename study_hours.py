@@ -407,10 +407,11 @@ def resolve_study_hours(dom: Optional[dict], text: str) -> Dict[str, object]:
             required_central = required["required_central"]
         if required_online is None:
             required_online = required["required_online"]
+    observed = [kind for kind, value in (("central", central), ("online", online)) if value is not None]
     central = 0.0 if central is None else float(central)
     online = 0.0 if online is None else float(online)
     required_central = 0.0 if required_central is None else float(required_central)
     required_online = 0.0 if required_online is None else float(required_online)
     return {"central": central, "online": online, "total": central + online,
             "required_central": required_central, "required_online": required_online,
-            "source": source, "debug": structured["debug"]}
+            "source": source, "debug": structured["debug"], "observed": observed}

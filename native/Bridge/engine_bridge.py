@@ -34,11 +34,14 @@ SwiftUI 负责界面，本进程负责所有"和平台打交道"的重活（浏�
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import re
 import sys
 import threading
-import traceback
+import uuid
+from concurrent.futures import TimeoutError as FutureTimeout
 
 # 让本文件能 import 到仓库根的 main.py
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,14 +80,15 @@ class _AsyncRunner:
     def ensure_started(self):
         if self._thread is not None and self._thread.is_alive():
             return
-        import asyncio
-
         def _target():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self._loop = loop
             self._ready.set()
-            loop.run_forever()
+            try:
+                loop.run_forever()
+            finally:
+                loop.close()
 
         self._thread = threading.Thread(target=_target, daemon=True,
                                         name="engine-asyncio")
@@ -92,14 +96,78 @@ class _AsyncRunner:
         self._ready.wait(timeout=5)
 
     def run(self, coro, timeout=180):
-        import asyncio
+        future = self.submit(coro)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeout:
+            future.cancel()
+            raise
+
+    def submit(self, coro):
         self.ensure_started()
-        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
 
     def stop(self):
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5)
+
+    def schedule(self, callback):
+        self._loop.call_soon_threadsafe(callback)
+
+
+class LearningRun:
+    """One run's cancellation signal and pending decisions."""
+
+    def __init__(self, run_id, emit):
+        self.id = run_id
+        self.emit = emit
+        self.stop = threading.Event()
+        self.setup = None
+        self.task = None
+        self.finished = None
+        self.prompts = {}
+        self.force_stop = None
+
+    async def ask(self, kind, payload, timeout, default):
+        if self.stop.is_set():
+            return False
+        prompt_id = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.prompts[prompt_id] = (kind, future)
+        self.emit("prompt", {
+            "prompt_id": prompt_id, "kind": kind, "payload": payload,
+            "timeout": timeout, "default": default,
+        })
+        try:
+            return await asyncio.wait_for(future, timeout=timeout)
+        except asyncio.TimeoutError:
+            return default
+        finally:
+            self.prompts.pop(prompt_id, None)
+            self.emit("prompt_closed", {"prompt_id": prompt_id})
+
+    def reply(self, prompt_id, value):
+        pending = self.prompts.get(prompt_id)
+        if pending is None or self.stop.is_set():
+            return False
+        kind, future = pending
+        valid = (isinstance(value, list) if kind == "tag_select"
+                 else value in ("use", "skip", "choose") if kind == "tag_confirm"
+                 else isinstance(value, bool))
+        if future.done() or not valid:
+            return False
+        future.set_result(value)
+        return True
+
+    def cancel_waits(self):
+        if self.setup is not None:
+            self.setup.cancel()
+        for _, future in self.prompts.values():
+            if not future.done():
+                future.set_result(False)
+        if self.task is not None and self.force_stop is None:
+            self.force_stop = asyncio.get_running_loop().call_later(90, self.task.cancel)
 
 
 class EngineBridge:
@@ -109,10 +177,12 @@ class EngineBridge:
         self._in = stdin or sys.stdin
         self._out = stdout or sys.stdout
         self._lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._learner = None
         self._runner = _AsyncRunner()
         self._cancel = threading.Event()
         self._learning = False
+        self._native_run = None
         self._methods = {
             "engine.version": self._m_version,
             "engine.ping": lambda p: {"pong": True},
@@ -125,6 +195,13 @@ class EngineBridge:
             "learner.learn_urls": self._m_learn_urls,
             "learner.cancel": self._m_learner_cancel,
             "learner.learn_auto": self._m_learn_auto,
+            "learner.start": self._m_start_native_run,
+            "learner.prompt_reply": self._m_prompt_reply,
+            "learner.refresh_hours": self._m_refresh_hours,
+            "account.get": self._m_account_get,
+            "account.save": self._m_account_save,
+            "input.parse_urls": self._m_parse_urls,
+            "exam.test_connection": self._m_test_exam_connection,
             "config.get": self._m_config_get,
             "config.set": self._m_config_set,
             "update.check": self._m_update_check,
@@ -157,7 +234,7 @@ class EngineBridge:
         self.emit("engine.log", {"level": level, "text": str(text)})
 
     # ── 分发 ────────────────────────────────────────────────
-    def handle_line(self, line: str) -> bool:
+    def handle_line(self, line: str, *, background=False) -> bool:
         """处理一行请求；返回 False 表示要退出。"""
         line = (line or "").strip()
         if not line:
@@ -181,17 +258,39 @@ class EngineBridge:
             self.respond(req_id, error={"code": -32601, "message": f"未知方法: {method}"})
             return True
 
+        if self._native_run is not None and method in {
+            "learner.init", "learner.login", "learner.close", "learner.learn_urls", "learner.learn_auto",
+        }:
+            self.respond(req_id, error={"code": -32603, "message": "已有任务在运行"})
+            return True
+
+        if background and method in {"update.check", "exam.test_connection"}:
+            threading.Thread(target=self._dispatch, args=(fn, params, req_id), daemon=True).start()
+        else:
+            self._dispatch(fn, params, req_id)
+        return True
+
+    def _dispatch(self, fn, params, req_id):
         try:
             self.respond(req_id, fn(params))
         except Exception as exc:
-            self.log(traceback.format_exc(), "error")
             self.respond(req_id, error={"code": -32603, "message": str(exc)})
-        return True
 
     def serve(self):
-        for line in self._in:
-            if not self.handle_line(line):
-                break
+        try:
+            for line in self._in:
+                if not self.handle_line(line, background=True):
+                    break
+        finally:
+            run = self._native_run
+            if run is not None:
+                self._m_learner_cancel({"run_id": run.id})
+                try:
+                    run.finished.result(timeout=105)
+                except FutureTimeout:
+                    pass
+            self._m_learner_close({})
+            self._runner.stop()
 
     # ── 方法实现 ────────────────────────────────────────────
     def _m_version(self, _params):
@@ -221,6 +320,7 @@ class EngineBridge:
             "features": [
                 "study_hours_parse",   # 纯函数，无需浏览器
                 "learner_automation",  # 需要 Playwright + 登录
+                "desktop_learning_run",
             ],
         }
 
@@ -475,44 +575,303 @@ class EngineBridge:
             self._learning = False
         return {"ok": True, "phase": phase, "tags": tags}
 
+    def _new_native_run(self, params, *, refresh=False):
+        from learning_workflow import normalized_goals, parse_manual_urls, read_config
+
+        if self._native_run is not None or self._learning:
+            raise RuntimeError("已有任务在运行")
+        run_id = params.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("缺少任务 ID")
+        with self._config_lock:
+            config = read_config(self._config_path())
+        if not refresh:
+            if config.get("mode") == "manual":
+                urls = config.get("manual_urls")
+                urls = urls if isinstance(urls, list) else []
+                _, config["manual_urls"], _ = parse_manual_urls(
+                    "\n".join(url for url in urls if isinstance(url, str))
+                )
+                if not config["manual_urls"]:
+                    raise ValueError("请先添加有效的学习链接")
+            elif not any(goal["value"] or goal["source"] == "required"
+                         for goal in normalized_goals(config).values()):
+                raise ValueError("请先设置学习目标")
+
+        def emit(kind, payload):
+            self.emit(f"engine.{kind}", {**payload, "run_id": run_id})
+
+        run = LearningRun(run_id, emit)
+        self._native_run = run
+        run.finished = self._runner.submit(self._run_native(run, config, refresh=refresh))
+        return {"accepted": True, "run_id": run_id}
+
+    def _m_start_native_run(self, params):
+        return self._new_native_run(params)
+
+    def _m_refresh_hours(self, params):
+        return self._new_native_run(params, refresh=True)
+
+    async def _run_native(self, run, config, *, refresh):
+        from learning_workflow import run_learning, sync_hours
+        from main import AutoLearner, exam_settings_from_config
+
+        learner = None
+        run.task = asyncio.current_task()
+        result = {"status": "failed", "success": 0, "failed": 0}
+        emit = run.emit
+
+        def log(text, style=""):
+            emit("log", {"text": str(text), "level": str(style or "info")})
+
+        def save(patch):
+            self._update_config(patch)
+
+        async def ask(kind, payload):
+            if kind == "resume":
+                return await run.ask("resume", payload, 10, True)
+            saved = payload["saved"]
+            allowed = set(saved)
+            for tags in payload["categories"].values():
+                allowed.update(tags)
+            if saved:
+                choice = await run.ask("tag_confirm", payload, 10, "use")
+                if choice == "use":
+                    return saved
+                if choice != "choose":
+                    return []
+            choice = await run.ask("tag_select", payload, 30, [])
+            if run.stop.is_set():
+                return []
+            tags = list(dict.fromkeys(tag for tag in choice if tag in allowed))
+            save({"selected_tags": tags})
+            return tags
+
+        async def setup():
+            credentials = self._account_credentials(config)
+            username, password = credentials["username"], credentials["password"]
+            if not username or (auto_login and not password):
+                raise ValueError("请在账号设置中保存登录信息")
+            emit("stage", {"phase": "browser"})
+            await learner.init(log_callback=log, chrome_path=str(config.get("chrome_path") or ""),
+                               download_callback=lambda text: emit("download", {"text": text}))
+            if run.stop.is_set():
+                return
+            emit("stage", {"phase": "login" if auto_login else "manual_login"})
+            page = learner.pages[0]
+            await learner.login(page=page, username=username, password=password,
+                                auto_login=auto_login, log_callback=log)
+            if run.stop.is_set():
+                return
+            name = await learner.current_user_name(page)
+            if not name and not await learner.check_login_status(page):
+                raise RuntimeError("登录未完成，请检查账号或在浏览器中重新登录")
+            emit("identity", {"name": name})
+
+        try:
+            if run.stop.is_set():
+                return
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = default_browsers_path()
+            auto_login = bool(config.get("auto_login", True))
+            try:
+                workers = min(20, max(1, int(config.get("workers", 5))))
+            except (TypeError, ValueError, OverflowError):
+                workers = 5
+            browser = "chromium" if config.get("browser") == "chromium" else "chrome"
+            learner = AutoLearner(headless=bool(config.get("headless", True)) and auto_login,
+                                  workers=workers, browser=browser)
+            learner._stop_event = run.stop
+            learner.apply_exam_settings(exam_settings_from_config(config))
+
+            async def exam_retry(name, reason):
+                return await run.ask("exam_retry", {"name": name, "detail": reason}, 30, False)
+
+            async def exam_passed(name, detail):
+                return await run.ask("exam_passed", {"name": name, "detail": detail}, 10, False)
+
+            async def exam_unanswered(name, unanswered, total):
+                return await run.ask("exam_unanswered", {"name": name, "unanswered": unanswered,
+                                                         "total": total}, 10, True)
+
+            learner.exam_retry_hook = exam_retry
+            learner.exam_passed_retry_hook = exam_passed
+            learner.exam_confirm_unanswered_hook = exam_unanswered
+            run.setup = asyncio.create_task(setup())
+            try:
+                await run.setup
+            finally:
+                run.setup = None
+            if run.stop.is_set():
+                return
+
+            def hours(data):
+                if isinstance(data, dict):
+                    emit("hours", data)
+
+            if refresh:
+                emit("stage", {"phase": "syncing"})
+                await sync_hours(learner, config, save, hours, log, force=True)
+                result["status"] = "refreshed"
+            else:
+                if config.get("mode") == "manual":
+                    try:
+                        await sync_hours(learner, config, save, hours, log)
+                    except Exception as exc:
+                        log(f"无法读取本次学时起点：{exc}", "warning")
+                result = await run_learning(
+                    learner, config, stop=run.stop, ask=ask, event=emit,
+                    progress=lambda data: emit("progress", data), hours=hours, log=log, save=save,
+                )
+                if config.get("mode") == "manual" and not run.stop.is_set():
+                    try:
+                        await asyncio.wait_for(sync_hours(learner, config, save, hours, log, force=True), 25)
+                    except Exception as exc:
+                        log(f"未能同步任务结束时的学时：{exc}", "warning")
+        except asyncio.CancelledError:
+            run.stop.set()
+        except Exception as exc:
+            message = str(exc)
+            result["message"] = message
+            log(message, "error")
+        finally:
+            run.task = None
+            if run.force_stop is not None:
+                run.force_stop.cancel()
+            if learner is not None:
+                try:
+                    await learner.close()
+                except Exception as exc:
+                    log(f"关闭浏览器失败：{exc}", "warning")
+            if run.stop.is_set():
+                result["status"] = "stopped"
+            self._native_run = None
+            emit("finished", result)
+
+    def _m_prompt_reply(self, params):
+        run = self._native_run
+        if run is None or params.get("run_id") != run.id:
+            return {"accepted": False}
+        prompt_id = params.get("prompt_id")
+        value = params.get("value")
+        if not isinstance(prompt_id, str) or not (
+            isinstance(value, bool) or value in ("use", "skip", "choose") or
+            (isinstance(value, list) and all(isinstance(tag, str) for tag in value))
+        ):
+            raise ValueError("无效的选择")
+
+        async def reply():
+            return run.reply(prompt_id, value)
+
+        return {"accepted": self._runner.run(reply(), timeout=5)}
+
+    def _m_parse_urls(self, params):
+        from learning_workflow import parse_manual_urls
+
+        lines, urls, types = parse_manual_urls(str(params.get("text") or ""))
+        return {"urls": urls, "invalid": len(lines) - len(urls), "types": types}
+
+    def _account_credentials(self, config):
+        from main import AutoLearner
+
+        saved = AutoLearner().load_user_credentials() or {}
+        legacy_name = str(config.get("username") or "")
+        username = legacy_name or str(saved.get("username") or "")
+        password = str(config.get("password") or "") if legacy_name else ""
+        if not password and username == saved.get("username"):
+            password = str(saved.get("password") or "")
+        return {"username": username, "password": password}
+
+    def _m_account_get(self, _params):
+        from learning_workflow import read_config
+        from main import AutoLearner
+
+        config = read_config(self._config_path())
+        saved = self._account_credentials(config)
+        auto_login = bool(config.get("auto_login", True))
+        if config.get("username") and (saved["password"] or not auto_login):
+            if AutoLearner().save_user_credentials(saved["username"], saved["password"]):
+                self._update_config({}, remove=("username", "password"))
+        return {"username": saved["username"], "has_password": bool(saved["password"]),
+                "auto_login": auto_login}
+
+    def _m_account_save(self, params):
+        from learning_workflow import read_config
+        from main import AutoLearner
+
+        username = str(params.get("username") or "").strip()
+        password = str(params.get("password") or "")
+        auto_login = bool(params.get("auto_login", True))
+        config = read_config(self._config_path())
+        saved = self._account_credentials(config)
+        if username == saved["username"] and not password:
+            password = saved["password"]
+        if not username or (auto_login and not password):
+            raise ValueError("自动登录需要账号和密码，手动登录需要账号")
+        if not AutoLearner().save_user_credentials(username, password):
+            raise RuntimeError("未能保存账号")
+        self._update_config({"auto_login": auto_login}, remove=("username", "password"))
+        return {"username": username, "has_password": bool(password), "auto_login": auto_login}
+
+    def _m_test_exam_connection(self, params):
+        from main import DeepSeekClient, DEEPSEEK_DEFAULT_BASE_URL, exam_settings_from_config
+        from learning_workflow import read_config
+
+        settings = exam_settings_from_config({**read_config(self._config_path()), **params})
+        if not settings["deepseek_api_key"]:
+            raise ValueError("请先填写 API Key")
+
+        async def test():
+            client = DeepSeekClient(api_key=settings["deepseek_api_key"],
+                                    model=settings["deepseek_model"],
+                                    base_url=DEEPSEEK_DEFAULT_BASE_URL,
+                                    thinking=settings["deepseek_thinking"], timeout=60)
+            await client.chat([{"role": "user", "content": "只回复两个字：正常"}],
+                              json_mode=False, max_tokens=512, retries=1)
+            return {"ok": True, "model": client.model}
+
+        return asyncio.run(test())
+
     def _config_path(self) -> str:
         """配置文件路径：与主线共用同一份配置，原生/ Python 版可来回切换。"""
-        return os.environ.get("MOISTEN_CONFIG_PATH") or os.path.join(
-            os.path.expanduser("~"), "Library", "Application Support",
-            "Moisten", "moisten_config.json")
+        from main import CONFIG_PATH
+
+        return os.environ.get("MOISTEN_CONFIG_PATH") or CONFIG_PATH
 
     def _m_config_get(self, _params):
+        from learning_workflow import read_config
+
         path = self._config_path()
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                data = {}
-        except Exception:
-            data = {}
+        data = read_config(path)
+        data.pop("password", None)
+        if "deepseek_api_key" in data:
+            data["has_exam_key"] = bool(data.pop("deepseek_api_key"))
         return {"config": data, "path": path}
 
     def _m_config_set(self, params):
-        path = self._config_path()
+        from main import obfuscate_secret
+
         incoming = params.get("config") or {}
         if not isinstance(incoming, dict):
             raise ValueError("config 必须是对象")
-        # 合并而非覆盖：保留主线写入的、本界面不认识的字段
-        current = {}
-        try:
-            with open(path, encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                current = loaded
-        except Exception:
-            pass
-        current.update(incoming)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(current, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-        return {"ok": True, "path": path, "keys": sorted(current)}
+        if "username" in incoming or "password" in incoming:
+            raise ValueError("请使用账号设置保存登录信息")
+        if "deepseek_api_key" in incoming:
+            incoming = {**incoming, "deepseek_api_key": obfuscate_secret(incoming["deepseek_api_key"])}
+        current = self._update_config(incoming)
+        return {"ok": True, "path": self._config_path(), "keys": sorted(current)}
+
+    def _update_config(self, patch, remove=()):
+        from learning_workflow import read_config
+        from main import _atomic_json_dump
+
+        path = self._config_path()
+        with self._config_lock:
+            current = read_config(path)
+            current.update(patch)
+            for key in remove:
+                current.pop(key, None)
+            _atomic_json_dump(path, current)
+        return current
 
     def _m_apply_exam(self, params):
         """把考试答题设置写入 learner（DeepSeek Key、模型、延时等）。
@@ -534,6 +893,7 @@ class EngineBridge:
 
     # ── 更新检查 ──────────────────────────────────────────
     RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
+    NATIVE_RELEASES_URL = "https://api.github.com/repos/signxer/silent-rain/releases?per_page=100"
     GH_PROXY_PREFIXES = ("https://v4.gh-proxy.org/", "https://gh-proxy.org/")
 
     @staticmethod
@@ -585,13 +945,41 @@ class EngineBridge:
     def _current_version(self) -> str:
         return self._m_version({}).get("version", "dev")
 
-    def _m_update_check(self, _params):
+    def _m_native_update(self, current):
+        releases = self._curl_json(self.NATIVE_RELEASES_URL)
+        if not isinstance(releases, list):
+            raise RuntimeError("无法检查原生版更新，请稍后重试")
+        candidates = []
+        for release in releases:
+            if release.get("draft") or release.get("prerelease"):
+                continue
+            tag = release.get("tag_name", "")
+            match = re.fullmatch(r"native-v(\d+(?:\.\d+)+)", tag)
+            if not match:
+                continue
+            version = match.group(1)
+            filename = f"Moisten-{version}-native-macOS.zip"
+            for asset in release.get("assets", []):
+                if asset.get("name") == filename:
+                    url = f"https://github.com/signxer/silent-rain/releases/download/{tag}/{filename}"
+                    candidates.append((version, release.get("body") or "", url))
+                    break
+        if not candidates:
+            return {"current": current, "latest": current, "needs_update": False, "assets": []}
+        latest, notes, url = max(candidates, key=lambda item: self._ver_tuple(item[0]))
+        return {"current": current, "latest": latest, "notes": notes,
+                "needs_update": self._ver_tuple(latest) > self._ver_tuple(current),
+                "assets": [{"name": "macOS-zip", "url": url}]}
+
+    def _m_update_check(self, params):
         """检查更新。
 
         区分"检查失败"与"已是最新" —— 拉不到清单必须报错，
         不能谎报最新（主线曾因此一直显示"已是最新版本"）。
         """
         current = self._current_version()
+        if params.get("channel") == "native":
+            return self._m_native_update(str(params.get("current") or current))
         manifest = self._fetch_update_manifest()
         if not manifest:
             raise RuntimeError("无法获取更新清单（网络不可达或镜像均失败）")
@@ -617,8 +1005,14 @@ class EngineBridge:
             "assets": assets,
         }
 
-    def _m_learner_cancel(self, _params):
+    def _m_learner_cancel(self, params):
         """请求中止当前学习任务（协作式：置位 stop_event）。"""
+        run = self._native_run
+        if run is not None:
+            if params.get("run_id") not in (None, run.id):
+                return {"ok": True, "cancelling": False}
+            run.stop.set()
+            self._runner.schedule(run.cancel_waits)
         if self._learner is not None:
             try:
                 self._learner._stop_event.set()
@@ -640,7 +1034,9 @@ class EngineBridge:
 
 
 def main():
-    bridge = EngineBridge()
+    protocol_out = sys.stdout
+    sys.stdout = sys.stderr
+    bridge = EngineBridge(stdout=protocol_out)
     bridge.log("引擎已启动", "info")
     bridge.serve()
 

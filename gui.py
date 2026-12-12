@@ -61,6 +61,11 @@ from main import (
 )
 
 
+from learning_workflow import (
+    merge_config, parse_manual_urls, read_config, resolve_required_goal, run_learning,
+)
+
+
 def _is_dark_theme():
     app = QApplication.instance()
     if app is None:
@@ -600,28 +605,6 @@ _MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",   # 64 位
                  b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")   # universal
 _XAR_MAGIC = b"xar!"          # macOS .pkg 是 xar 归档
 _ZIP_MAGIC = b"PK\x03\x04"    # macOS .zip 更新包（免密替换用）
-
-
-def resolve_required_goal(required_value, last_recorded=0) -> tuple:
-    """把「应训时长」解析成学习目标，返回 (目标值, 来源)。
-
-    来源："page"=本次从学习中心读到；"cached"=页面没读到、沿用上次记录；
-    "missing"=都没有（目标 0，该阶段跳过）。页面偶尔读不到不该让整轮白跑，
-    所以保留上次记录做兜底。
-    """
-    try:
-        value = float(required_value or 0)
-    except (TypeError, ValueError):
-        value = 0.0
-    if value > 0:
-        return value, "page"
-    try:
-        fallback = float(last_recorded or 0)
-    except (TypeError, ValueError):
-        fallback = 0.0
-    if fallback > 0:
-        return fallback, "cached"
-    return 0.0, "missing"
 
 
 def _looks_like_installer(path) -> bool:
@@ -1662,10 +1645,12 @@ class LoginScreen(QWidget):
             return
 
         try:
-            from main import AutoLearner
-            AutoLearner().save_user_credentials(username, password)
-        except:
-            pass
+            if not AutoLearner().save_user_credentials(username, password):
+                raise OSError("未能保存账号")
+            merge_config(CONFIG_PATH, {"auto_login": auto})
+        except OSError as exc:
+            InfoBar.error("保存失败", str(exc), parent=self, position=InfoBarPosition.TOP)
+            return
 
         win = self.window()
         win.cfg_username = username
@@ -2289,21 +2274,7 @@ class ManualScreen(QWidget):
         self._update_url_summary()
 
     def _parse_urls(self):
-        lines = [line.strip() for line in self.text_urls.toPlainText().splitlines() if line.strip()]
-        valid = [line for line in lines if "ccb.com" in line and line.startswith(("http://", "https://"))]
-        types = {"专题班": 0, "训练营": 0, "课程页": 0, "频道学习页": 0, "未知": 0}
-        for url in valid:
-            if re.search(r"#/channel/show/[^/?#]+", url):
-                types["频道学习页"] += 1
-            elif "/trainingcamp/" in url:
-                types["训练营"] += 1
-            elif "/workshop/" in url:
-                types["专题班"] += 1
-            elif "/course/" in url:
-                types["课程页"] += 1
-            else:
-                types["未知"] += 1
-        return lines, valid, types
+        return parse_manual_urls(self.text_urls.toPlainText())
 
     def _update_url_summary(self):
         lines, valid, types = self._parse_urls()
@@ -3274,8 +3245,6 @@ class DashboardScreen(QWidget):
         cfg_password = getattr(win, "cfg_password", "")
         cfg_auto_login = getattr(win, "cfg_auto_login", True)
         cfg_tags = getattr(win, "cfg_tags", [])
-        cfg_mode = getattr(win, "cfg_mode", "auto")
-        cfg_manual_urls = getattr(win, "cfg_manual_urls", [])
 
         log = lambda msg, style="": thread.log_signal.emit(msg, style)
         progress_cb = lambda data: thread.progress_signal.emit(data)
@@ -3285,7 +3254,8 @@ class DashboardScreen(QWidget):
             cfg_browser = getattr(win, "cfg_browser", "chrome")  # 默认系统 Chrome
             cfg_chrome_path = getattr(win, "cfg_chrome_path", "")
             log("正在初始化浏览器...")
-            learner = AutoLearner(headless=cfg_headless, workers=cfg_workers, browser=cfg_browser)
+            learner = AutoLearner(headless=cfg_headless and cfg_auto_login,
+                                  workers=cfg_workers, browser=cfg_browser)
             # 并发保护的考试询问：每次生成独立 prompt_id 与独立的 Event/choice，
             # 多个 worker 同时在等弹窗也不会互相串台（各自拿到自己的结果）。
             async def _ask_exam_retry(exam_name, reason):
@@ -3359,469 +3329,48 @@ class DashboardScreen(QWidget):
             # 注意：learner.login() 内部（_do_login）已经打印"登录成功"与
             # "当前用户: xxx"，这里不要再重复打印一遍（曾导致日志出现两次）。
 
-            # 手动模式：直接从指定URL学习（不依赖学习目标，需在任何目标检查之前）
-            if cfg_mode == "manual":
-                if not cfg_manual_urls:
-                    log("手动模式未指定URL，退出", "yellow")
-                    thread.done_signal.emit(0, 0)
-                    return
-                log(f"手动模式：{len(cfg_manual_urls)} 个URL", "blue")
-                await learner.learn_from_urls(
-                    cfg_manual_urls, cfg_workers,
-                    progress_cb, hours_cb, log
+            config = read_config(CONFIG_PATH)
+            config.update({
+                key: getattr(win, f"cfg_{key}", config.get(key))
+                for key in (
+                    "mode", "manual_urls", "central_goal", "online_goal",
+                    "central_mode", "online_mode", "central_source", "online_source",
                 )
-                thread.done_signal.emit(*getattr(learner, "last_stats", (0, 0)))
-                return
+            })
+            config["selected_tags"] = cfg_tags
 
-            # 获取配置（新格式：central_goal/online_goal，0表示不学习）
-            cfg_central_goal = getattr(win, "cfg_central_goal", 0)
-            cfg_online_goal = getattr(win, "cfg_online_goal", 0)
-            cfg_central_mode = getattr(win, "cfg_central_mode", "target")
-            cfg_online_mode = getattr(win, "cfg_online_mode", "target")
-            # 目标来源：custom=用配置里的数值；required=登录后读取应训时长
-            auto_central = getattr(win, "cfg_central_source", "custom") == "required"
-            auto_online = getattr(win, "cfg_online_source", "custom") == "required"
-
-            # 自动识别模式下目标数值要等登录后才能确定，这里不能提前判定"没目标"
-            if (not auto_central and not auto_online
-                    and cfg_central_goal <= 0 and cfg_online_goal <= 0):
-                log("未设定学习目标，退出", "yellow")
-                thread.done_signal.emit(0, 0)
-                return
-
-            # 登录后立即检查学时
-            cur_hours = {"central": 0, "online": 0}
-            if cfg_central_goal > 0 or cfg_online_goal > 0 or auto_central or auto_online:
-                log("正在检查当前学时...", "blue")
-                try:
-                    _h = await learner._get_study_hours()
-                    cur_hours = {"central": _h.get("central", 0), "online": _h.get("online", 0)}
-                    # 如果获取失败（返回0），尝试用配置中保存的值
-                    if cur_hours["central"] == 0 and cur_hours["online"] == 0:
-                        cfg_old = {}
-                        if os.path.exists(CONFIG_PATH):
-                            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                                cfg_old = json.load(f)
-                        cur_hours["central"] = cfg_old.get("_last_central_hours", 0)
-                        cur_hours["online"] = cfg_old.get("_last_online_hours", 0)
-                        if cur_hours["central"] > 0 or cur_hours["online"] > 0:
-                            log(f"使用上次记录: 集中{cur_hours['central']:.1f} 网络{cur_hours['online']:.1f} 学时", "yellow")
-                    else:
-                        log(f"当前: 集中{cur_hours['central']:.1f} 网络{cur_hours['online']:.1f} 学时", "blue")
-                    hours_cb({
-                        "central": cur_hours["central"], "online": cur_hours["online"],
-                        "updated": datetime.now().strftime("%H:%M:%S"),
-                    })
-
-                    # 自动识别应训时长：目标来自学习中心「应训时长」行
-                    required = {
-                        "central": _h.get("required_central", 0) or 0,
-                        "online": _h.get("required_online", 0) or 0,
-                    }
-                    if auto_central or auto_online:
-                        # 页面偶发读不到时沿用上次记录，避免整轮不学
-                        cfg_prev = {}
-                        if os.path.exists(CONFIG_PATH):
-                            try:
-                                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                                    cfg_prev = json.load(f)
-                            except Exception:
-                                cfg_prev = {}
-                        for _type, _is_auto in (("central", auto_central), ("online", auto_online)):
-                            if not _is_auto:
-                                continue
-                            _name = "集中培训" if _type == "central" else "网络自学"
-                            _mode = cfg_central_mode if _type == "central" else cfg_online_mode
-                            _goal, _origin = resolve_required_goal(
-                                required[_type],
-                                cfg_prev.get(f"_last_required_{_type}_hours", 0))
-                            if _goal > 0:
-                                _via = "沿用上次记录" if _origin == "cached" else "学习中心"
-                                _how = "总学时" if _mode == "target" else "差额补修"
-                                log(f"自动识别{_name}应训时长: {_goal:.0f} 学时"
-                                    f"（{_via} · {_how}）", "green")
-                            else:
-                                log(f"未能识别{_name}应训时长，跳过该阶段", "yellow")
-                            if _type == "central":
-                                cfg_central_goal = _goal
-                            else:
-                                cfg_online_goal = _goal
-                        # 回写到窗口：进度环/目标文案按识别出来的值显示
-                        win.cfg_central_goal = cfg_central_goal
-                        win.cfg_online_goal = cfg_online_goal
-
-                    # 保存当前学时到配置（供差额模式计算绝对目标用）
-                    try:
-                        cfg_save = {}
-                        if os.path.exists(CONFIG_PATH):
-                            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                                cfg_save = json.load(f)
-                        cfg_save["_last_central_hours"] = cur_hours["central"]
-                        cfg_save["_last_online_hours"] = cur_hours["online"]
-                        if required["central"] > 0:
-                            cfg_save["_last_required_central_hours"] = required["central"]
-                        if required["online"] > 0:
-                            cfg_save["_last_required_online_hours"] = required["online"]
-                        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                            json.dump(cfg_save, f, ensure_ascii=False, indent=2)
-                    except:
-                        pass
-
-                    # 统一转成"还需学习多少"：
-                    # target模式：总目标 - 已有 = 还需
-                    # remain模式：差额本身就是还需
-                    if cfg_central_mode == "target":
-                        cfg_central_goal = max(0, cfg_central_goal - cur_hours["central"])
-                    if cfg_online_mode == "target":
-                        cfg_online_goal = max(0, cfg_online_goal - cur_hours["online"])
-
-                    # 存储"还需"值供phases判断，不改win上的原始目标（_on_hours要用原始值算进度）
-                    # 检查是否都已完成
-                    if cfg_central_goal <= 0 and cfg_online_goal <= 0:
-                        log(f"已达到全部学习目标，无需学习", "bold green")
-                        thread.done_signal.emit(0, 0)
-                        return
-                except Exception as e:
-                    log(f"学时检查失败(继续学习): {e}", "yellow")
-
-            # 构建阶段列表：先集中培训，再网络自学
-            phases = []
-            if cfg_central_goal > 0:
-                phases.append(("central", cfg_central_goal))
-            if cfg_online_goal > 0:
-                phases.append(("online", cfg_online_goal))
-
-            if not phases:
-                log("未设定学习目标，退出", "yellow")
-                thread.done_signal.emit(0, 0)
-                return
-
-            # ── 自动模式：按阶段顺序学习 ──
-            page = learner.pages[0]
-            central_phase = any(p[0] == "central" for p in phases)
-
-            # 集中培训：走专题班流程（标签筛选、翻页、进度恢复）
-            # 网络自学不走这里，直接去课程列表 /course/#/list/1
-            if central_phase:
-                list_url = "https://u.ccb.com/workshop/#/index?collegeId=&departmentId=&orderby=praise"
-
-                # 加载专题班列表页（刷新直到标签树出来，最多重试 N 次防止无限卡死）
-                tags_by_category = {}
-                load_attempt = 0
-                MAX_TAG_LOAD = 10
-                while not tags_by_category:
-                    load_attempt += 1
-                    if load_attempt > MAX_TAG_LOAD:
-                        log(f"标签加载失败（{MAX_TAG_LOAD}次），按不筛选继续学习", "yellow")
-                        break
-                    try:
-                        await page.goto(list_url, wait_until="domcontentloaded", timeout=20000)
-                        await page.wait_for_timeout(6000)
-                    except:
-                        pass
-
-                    # 检查是否还在登录页（session过期）
-                    body = ""
-                    try:
-                        body = await page.locator("body").inner_text(timeout=3000)
-                    except:
-                        pass
-                    if "立即登录" in body or "密码登录" in body or "统一认证" in body:
-                        log("Session过期，请在浏览器中重新登录...", "red")
-                        await page.goto("https://u.ccb.com/portal/#/study", wait_until="domcontentloaded", timeout=15000)
-                        # 等待用户手动登录（停止/退出时立即跳出）
-                        for _ in range(120):
-                            if thread._stop_event.is_set():
-                                break
-                            await asyncio.sleep(2)
-                            try:
-                                check_body = await page.locator("body").inner_text(timeout=2000)
-                                if "立即登录" not in check_body and "密码登录" not in check_body:
-                                    break
-                            except:
-                                pass
-                        log("登录成功，继续加载...", "green")
-                        continue
-
-                    try:
-                        tags_by_category = await learner.get_available_tags(page) or {}
-                    except:
-                        pass
-
-                    if tags_by_category:
-                        tag_count = sum(len(v) for v in tags_by_category.values())
-                        log(f"发现 {tag_count} 个标签", "blue")
-                        break
-
-                    log(f"标签未加载，重试({load_attempt})...", "yellow")
-                    await page.wait_for_timeout(3000)
-
-                # 标签选择：等待对话框结果（带超时，防止 worker 永久阻塞）
-                # 用 Event.wait(timeout) 而非 run_in_executor：超时不会泄漏线程
-                async def _wait_tag(timeout=180):
-                    return await asyncio.get_event_loop().run_in_executor(
-                        None, lambda: self._tag_event.wait(timeout))
-
-                if cfg_tags:
-                    # 有已保存标签，询问用户
+            async def ask(kind, payload):
+                loop = asyncio.get_running_loop()
+                if kind == "tags":
+                    saved = payload["saved"]
+                    categories = payload["categories"]
                     self._tag_event.clear()
-                    thread.tag_confirm_signal.emit(cfg_tags, tags_by_category)
-                    if not await _wait_tag():
-                        log("标签选择超时，使用已保存标签", "yellow")
-                    cfg_tags = list(getattr(win, "cfg_tags", []))
-                elif tags_by_category:
-                    # 无已保存标签，直接弹选择框
-                    self._tag_event.clear()
-                    thread.tag_request_signal.emit(tags_by_category)
-                    if not await _wait_tag():
-                        log("标签选择超时，按未选择继续", "yellow")
-                    cfg_tags = list(getattr(win, "cfg_tags", []))
-
-                log(f"标签: {', '.join(cfg_tags)}" if cfg_tags else "未选择标签，学习全部", "green" if cfg_tags else "yellow")
-
-                if cfg_tags:
-                    learner.tags_to_learn = cfg_tags
-                    log(f"应用标签筛选: {', '.join(cfg_tags)}", "blue")
-                    filter_ok = await learner.filter_by_tags(page)
-                    if not filter_ok:
-                        log("标签筛选失败，停止学习", "red")
-                        thread.done_signal.emit(0, 0)
-                        return
-
-                progress = learner.load_progress()
-                completed_ids = set(progress.get("completed_ws_ids", []))
-                last_page = progress.get("last_page", 1)
-
-                # 询问是否从上次页码继续
-                page_num = 1
-                if last_page > 1:
-                    self._page_event = threading.Event()
-                    self._page_resume = True
-                    thread.page_confirm_signal.emit(last_page)
-                    # 带超时的 Event.wait（不泄漏线程）
-                    if not await asyncio.get_event_loop().run_in_executor(
-                            None, lambda: self._page_event.wait(120)):
-                        log("页码确认超时，从第 1 页开始", "yellow")
-                        self._page_resume = False
-
-                    if self._page_resume:
-                        log(f"跳转到第 {last_page} 页", "blue")
-                        for _ in range(last_page - 1):
-                            moved = await learner.go_to_next_page(page)
-                            if not moved:
-                                break
-                            page_num += 1
-                            await page.wait_for_timeout(1000)
+                    if saved:
+                        thread.tag_confirm_signal.emit(saved, categories)
                     else:
-                        log("从第 1 页开始", "blue")
+                        thread.tag_request_signal.emit(categories)
+                    replied = await loop.run_in_executor(None, self._tag_event.wait, 180)
+                    return list(win.cfg_tags) if replied else saved
+                self._page_event = threading.Event()
+                self._page_resume = True
+                thread.page_confirm_signal.emit(payload["page"])
+                replied = await loop.run_in_executor(None, self._page_event.wait, 120)
+                return replied and self._page_resume
 
-            # ── 按阶段顺序学习（先集中培训，再网络自学）──
-            for phase_goal_type, phase_goal_hours in phases:
-                # 用户变更配置：停止整个学习流程
-                if thread._stop_event.is_set():
-                    log("学习已停止（配置已变更）", "yellow")
-                    break
-                type_name = "集中培训" if phase_goal_type == "central" else "网络自学"
-                if phase_goal_hours > 0:
-                    log(f"━━ 阶段: {type_name} 目标{phase_goal_hours:.0f}学时 ━━", "bold blue")
-                else:
-                    log(f"━━ 阶段: {type_name} 无限制 ━━", "bold blue")
+            def on_event(kind, payload):
+                phase = payload["phase"]
+                if kind == "goal":
+                    setattr(win, f"cfg_{phase}_goal", payload["value"])
+                    setattr(win, f"cfg_{phase}_abs_goal", payload["target"])
+                if kind == "stage":
+                    thread.eta_reset_signal.emit()
 
-                # 重置ETA追踪（GUI线程执行）
-                thread.eta_reset_signal.emit()
-
-                # study_goal 是绝对目标值（当前学时 + 还需学时）
-                # phase_goal_hours 是"还需"的值，需要加上当前学时
-                try:
-                    _cur = (await learner._get_study_hours()).get(phase_goal_type, 0)
-                    learner.study_goal = _cur + phase_goal_hours
-                    # 记录固定绝对目标，供GUI进度环显示（差额模式不再随学时增长）
-                    if phase_goal_type == "central":
-                        win.cfg_central_abs_goal = learner.study_goal
-                    else:
-                        win.cfg_online_abs_goal = learner.study_goal
-                except:
-                    learner.study_goal = phase_goal_hours
-                learner.goal_type = phase_goal_type
-
-                if phase_goal_type == "online":
-                    # 网络自学：从课程列表页 /course/#/list/1 采集课程学习，
-                    # 不走专题班流程
-                    ok = await learner.learn_course_list(
-                        "https://u.ccb.com/course/#/list/1",
-                        log_callback=log, progress_callback=progress_cb, hours_callback=hours_cb,
-                    )
-                    if ok:
-                        log(f"✓ {type_name}阶段完成", "bold green")
-                    else:
-                        log(f"✗ {type_name}阶段未完成（未能获取课程，请检查登录/网络后重试）", "red")
-                    continue
-
-                no_more_pages = False
-                tasks = []
-                ws_locks = {}
-
-                # 采集课程，至少凑够 worker 数量再开始学（除非已无更多页）
-                while len(tasks) < cfg_workers and not no_more_pages:
-                    if thread._stop_event.is_set():
-                        break
-                    workshops = await learner.get_workshops(page)
-                    if not workshops:
-                        no_more_pages = True
-                        break
-                    log(f"第 {page_num} 页: {len(workshops)} 个专题班", "blue")
-                    learner.save_progress(completed_ids, page_num, 0)
-                    new_tasks, new_locks = await learner._collect_workshops_courses(
-                        page, workshops, completed_ids, log_callback=log
-                    )
-                    tasks.extend(new_tasks)
-                    ws_locks.update(new_locks)
-                    if len(tasks) >= cfg_workers:
-                        break
-                    log(f"已采集 {len(tasks)} 门，不足 {cfg_workers}，翻页继续...", "yellow")
-                    moved = await learner.go_to_next_page(page)
-                    if not moved:
-                        no_more_pages = True
-                    else:
-                        page_num += 1
-                        await page.wait_for_timeout(3000)
-
-                if tasks:
-                    log(f"开始学习（{len(tasks)} 门课程, {cfg_workers} 个线程）", "bold blue")
-                    _fetch_lock = asyncio.Lock()
-
-                    # 两个专用页面：一个保持在列表页翻页，一个用于采集课程
-                    _list_page = await learner.context.new_page()
-                    _detail_page = await learner.context.new_page()
-                    # 列表页先导航到专题班列表
-                    try:
-                        await _list_page.goto(
-                            "https://u.ccb.com/workshop/#/index?collegeId=&departmentId=&orderby=praise",
-                            wait_until="domcontentloaded", timeout=20000)
-                        await _list_page.wait_for_timeout(5000)
-                        # 应用标签筛选
-                        if cfg_tags:
-                            await learner.filter_by_tags(_list_page)
-                            await _list_page.wait_for_timeout(3000)
-                    except:
-                        pass
-
-                    async def _refresh_session():
-                        """刷新session：重新访问登录页触发cookie刷新"""
-                        log("检测到Session过期，尝试刷新...", "yellow")
-                        try:
-                            await _list_page.goto("https://u.ccb.com/portal/#/study",
-                                                  wait_until="domcontentloaded", timeout=15000)
-                            await _list_page.wait_for_timeout(5000)
-                            # 检查是否需要重新登录
-                            body = await _list_page.locator("body").inner_text(timeout=3000)
-                            if "立即登录" in body or "密码登录" in body:
-                                log("Session已失效，需要重新登录", "red")
-                                return False
-                            log("Session刷新成功", "green")
-                            return True
-                        except:
-                            return False
-
-                    async def fetch_more_courses(queue):
-                        nonlocal no_more_pages, page_num
-                        if no_more_pages or thread._stop_event.is_set():
-                            return 0
-                        async with _fetch_lock:
-                            if no_more_pages or thread._stop_event.is_set():
-                                return 0
-                            # 队列有其他worker补充的课程，不算空
-                            if queue.qsize() > 0:
-                                return queue.qsize()
-                            log("课程池空了，自动翻页采集...", "blue")
-                            # 检查目标是否已达成（用绝对目标值比较）
-                            if learner.study_goal > 0:
-                                try:
-                                    _h = await learner._get_study_hours()
-                                    if _h.get(phase_goal_type, 0) >= learner.study_goal:
-                                        log(f"✓ {type_name}目标已达成!", "bold green")
-                                        return 0
-                                except:
-                                    pass
-                            # 列表页翻到下一页
-                            try:
-                                moved = await learner.go_to_next_page(_list_page)
-                            except Exception as e:
-                                # 可能是session过期，尝试刷新
-                                if "401" in str(e) or "403" in str(e):
-                                    if await _refresh_session():
-                                        moved = await learner.go_to_next_page(_list_page)
-                                    else:
-                                        no_more_pages = True
-                                        return 0
-                                else:
-                                    log(f"翻页失败: {e}", "red")
-                                    no_more_pages = True
-                                    return 0
-                            if not moved:
-                                log("已到最后一页", "yellow")
-                                no_more_pages = True
-                                return 0
-                            page_num += 1
-                            await _list_page.wait_for_timeout(5000)
-                            # 从列表页获取专题班（翻页已自动保留筛选状态）
-                            try:
-                                new_ws = await learner.get_workshops(_list_page)
-                            except Exception as e:
-                                log(f"获取专题班失败: {e}", "red")
-                                return 0
-                            if not new_ws:
-                                log("下一页无专题班", "yellow")
-                                no_more_pages = True
-                                return 0
-                            log(f"自动翻到第 {page_num} 页: {len(new_ws)} 个专题班", "blue")
-                            learner.save_progress(completed_ids, page_num, 0)
-                            # 用独立页面采集课程（401时刷新session重试）
-                            new_t, new_l = [], {}
-                            try:
-                                new_t, new_l = await learner._collect_workshops_courses(
-                                    _detail_page, new_ws, completed_ids, log_callback=log
-                                )
-                            except Exception as e:
-                                if "401" in str(e) or "403" in str(e):
-                                    if await _refresh_session():
-                                        try:
-                                            new_t, new_l = await learner._collect_workshops_courses(
-                                                _detail_page, new_ws, completed_ids, log_callback=log
-                                            )
-                                        except:
-                                            pass
-                                    else:
-                                        return 0
-                                else:
-                                    log(f"采集课程失败: {e}", "red")
-                                    return 0
-                            ws_locks.update(new_l)
-                            for t in new_t:
-                                queue.put_nowait((*t, 0))
-                            log(f"新增 {len(new_t)} 门课程", "green")
-                            return len(new_t)
-
-                    await learner.parallel_learn_courses(
-                        tasks, ws_locks, fetch_more_courses, progress_cb, hours_cb, log
-                    )
-                    # 关闭阶段专用页面，避免长会话页面累积
-                    for _p in (_list_page, _detail_page):
-                        try:
-                            await _p.close()
-                        except:
-                            pass
-                    if thread._stop_event.is_set():
-                        break
-                    log(f"✓ {type_name}阶段完成", "bold green")
-                else:
-                    log(f"{type_name}: 没有需要学习的课程", "yellow")
-
-            if thread._stop_event.is_set():
-                log("本次学习已停止（配置已变更），旧任务结束", "yellow")
-            else:
-                log("全部学习目标完成!", "bold green")
-            thread.done_signal.emit(*getattr(learner, "last_stats", (0, 0)))
+            result = await run_learning(
+                learner, config, stop=thread._stop_event, ask=ask, event=on_event,
+                progress=progress_cb, hours=hours_cb, log=log,
+                save=lambda patch: merge_config(CONFIG_PATH, patch),
+            )
+            thread.done_signal.emit(result["success"], result["failed"])
 
         except Exception as e:
             # 页面/浏览器被关闭时静默处理（用户打开设置页面等场景）
@@ -5703,6 +5252,7 @@ del "%~f0"
             default_browser = "chrome"  # 默认使用系统 Chrome
             self.cfg_browser = cfg.get("browser", default_browser)
             self.cfg_chrome_path = cfg.get("chrome_path", "")
+            self.cfg_auto_login = bool(cfg.get("auto_login", True))
             self.cfg_central_goal = cfg.get("central_goal", 0)
             self.cfg_online_goal = cfg.get("online_goal", 0)
             self.cfg_central_mode = cfg.get("central_mode", "target")

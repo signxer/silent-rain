@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>润物 Moisten · 光场交互原型（模拟数据）</title>
+<link rel="icon" href="assets/icon.png"><link rel="stylesheet" href="style.css">
+<body>
+<div id="window">
+<aside>
+  <div class="traffic"><i></i><i></i><i></i></div>
+  <div class="brand"><span class="tile"><img src="assets/icon.png" alt=""></span>润物 <small>Moisten</small></div>
+  <nav></nav>
+  <div class="profile"><b>陈</b><div>陈星宇<small><i class="dot"></i>引擎已连接</small></div>
+  <button id="theme" class="icon" aria-label="切换明暗主题"></button></div>
+</aside>
+<main>
+  <header><strong id="page"></strong><div class="tools glass">
+    <button class="icon" id="sync" title="同步学时"></button><span></span>
+    <button class="icon" id="journal" title="运行日志"></button>
+  </div></header>
+  <div id="split">
+    <section id="content"></section>
+    <section id="logs" hidden></section>
+  </div>
+</main>
+</div>
+<dialog></dialog><div id="toast" role="status"></div>
+<script src="field.js"></script><script src="app.js"></script>
+</body></html>

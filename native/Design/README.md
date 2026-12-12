@@ -1,3 +1,5 @@
+> 当前 SwiftUI 版采用 [光场设计与实施手册](flux/README.md)。以下为历史原型，保留供查阅。
+
 # 原生界面设计原型
 
 **由 `design_v4.py` 生成，不要直接改 `prototype.html`**：

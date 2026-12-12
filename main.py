@@ -505,7 +505,9 @@ def _kill_playwright_chrome():
 # 存储文件路径
 # 源码运行：脚本所在目录；PyInstaller 冻结：每用户数据目录
 # （避免写入 Program Files / .app 包内导致写入失败、升级丢数据）
-if getattr(sys, 'frozen', False):
+if os.environ.get("MOISTEN_DATA_DIR"):
+    _BASE_DIR = os.path.abspath(os.path.expanduser(os.environ["MOISTEN_DATA_DIR"]))
+elif getattr(sys, 'frozen', False):
     if sys.platform == "win32":
         _BASE_DIR = os.path.join(os.environ.get("APPDATA", os.path.dirname(sys.executable)), "Moisten")
     elif sys.platform == "darwin":
@@ -519,12 +521,6 @@ try:
     os.makedirs(_BASE_DIR, exist_ok=True)
 except Exception:
     pass
-
-# 打包版把调试日志放到固定的用户目录：DEBUG_LOG 原本是相对路径，写的是「当前工作
-# 目录」。用户从 Finder 启动 .app 时 CWD 是 /，写不进去，异常又被吞掉——于是自动
-# 更新重启之后日志会整个消失，排查时什么都拿不到。
-if getattr(sys, 'frozen', False):
-    DEBUG_LOG = os.path.join(_BASE_DIR, "moisten_debug.log")
 
 STORAGE_STATE_PATH = os.path.join(_BASE_DIR, "moisten_session.json")
 USER_CREDENTIALS_PATH = os.path.join(_BASE_DIR, "moisten_credentials.json")
@@ -545,7 +541,9 @@ def safe_print(text, style=None):
         print(text)
 
 
-DEBUG_LOG = "moisten_debug.log"
+DEBUG_LOG = (os.path.join(_BASE_DIR, "moisten_debug.log")
+             if getattr(sys, "frozen", False) or os.environ.get("MOISTEN_DATA_DIR")
+             else "moisten_debug.log")
 _DEBUG_LOG_LOCK = threading.Lock()
 
 def init_debug_log(version: str = ""):
@@ -1679,11 +1677,12 @@ class AutoLearner:
             ok = self._store_password(username, password) if password else True
             # 文件仍写一份 XOR 兜底，供无 keyring 环境回退
             encrypted_pw = self._xor_crypt(password) if password else ""
-            with open(USER_CREDENTIALS_PATH, 'w', encoding='utf-8') as f:
-                json.dump({"username": username, "password": encrypted_pw}, f, ensure_ascii=False, indent=2)
+            _atomic_json_dump(USER_CREDENTIALS_PATH, {"username": username, "password": encrypted_pw})
             console.print("凭证已保存" + ("（系统钥匙串）" if ok else "（本地混淆存储）"), style="green")
+            return True
         except Exception as e:
             console.print("保存凭证失败", style="yellow")
+            return False
 
     def load_progress(self) -> dict:
         """加载学习进度（已完成的专题班ID集合）"""
@@ -1692,7 +1691,8 @@ class AutoLearner:
                 if os.path.exists(PROGRESS_PATH):
                     with open(PROGRESS_PATH, 'r', encoding='utf-8') as f:
                         data = json.load(f)
-                    return data
+                        if isinstance(data, dict):
+                            return data
             except:
                 pass
             return {"completed_ws_ids": [], "last_page": 1, "last_idx": 0}
@@ -1701,14 +1701,23 @@ class AutoLearner:
         """保存学习进度（带锁，避免多 worker 并发写互相覆盖）"""
         with self._progress_lock:
             try:
-                _atomic_json_dump(PROGRESS_PATH, {
+                progress = self.load_progress()
+                progress.update({
                     "completed_ws_ids": list(completed_ws_ids),
                     "last_page": last_page,
                     "last_idx": last_idx,
                     "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 })
+                _atomic_json_dump(PROGRESS_PATH, progress)
             except Exception as e:
                 debug(f"保存进度失败: {e}")
+
+    def save_workshop_page(self, page: int) -> set:
+        """Update the list position while retaining checkpoints written by the workers."""
+        with self._progress_lock:
+            completed = set(self.load_progress().get("completed_ws_ids", []))
+            self.save_progress(completed, page)
+            return completed
 
     def mark_workshop_completed(self, ws_id: str):
         """标记单个专题班完成，立即落盘（带锁）"""
@@ -4791,7 +4800,7 @@ class AutoLearner:
                 _page = await self.context.new_page()
                 _close_after = True
             except Exception:
-                return {"central": 0, "online": 0, "total": 0}
+                return {"central": 0, "online": 0, "total": 0, "observed": []}
         dom_result = None
         try:
             await _page.goto("https://u.ccb.com/portal/#/studyCenter",
@@ -4824,7 +4833,7 @@ class AutoLearner:
                     await _page.close()
                 except:
                     pass
-            return {"central": 0, "online": 0, "total": 0}
+            return {"central": 0, "online": 0, "total": 0, "observed": []}
         finally:
             if _close_after:
                 try:
@@ -4849,7 +4858,8 @@ class AutoLearner:
         debug(f"学时解析({result['source']}): 集中培训={central}, 网络自学={online}; "
               f"应训时长: 集中培训={required_central}, 网络自学={required_online}")
         return {"central": central, "online": online, "total": central + online,
-                "required_central": required_central, "required_online": required_online}
+                "required_central": required_central, "required_online": required_online,
+                "observed": result["observed"]}
 
     async def _course_mode(self, page: Page):
         # 从 /course/#/list/1 选择课程学习
@@ -7991,6 +8001,7 @@ class AutoLearner:
         # 手动模式的总体进度：一个 URL 学完（成功/失败/需人工）算一项
         manual_total = len(urls)
         manual_done = [0]
+        completed_count = failed_count = 0
         if manual is not None:
             manual.set_total("course", manual_total)
             manual.report("准备中")
@@ -8013,6 +8024,7 @@ class AutoLearner:
             return f"剩{hours}时{remain_minutes}分" if remain_minutes else f"剩{hours}时"
 
         async def cworker(wid, wp, task_urls):
+            nonlocal completed_count, failed_count
             for task in task_urls:
                 # 用户变更配置：停止
                 if self._stop_event.is_set():
@@ -8105,6 +8117,7 @@ class AutoLearner:
                         else:
                             debug(f"[线程{wid+1}] 考试已完成但视频未达标，不代替平台放行: {media}")
                     if play_ok:
+                        completed_count += 1
                         _progress({"wid": wid, "course": title, "progress": "100%",
                                    "eta": "-", "status": status_text})
                         _log(f"[线程{wid+1}] 完成: {title}", "green")
@@ -8119,6 +8132,7 @@ class AutoLearner:
                             _log(f"[线程{wid+1}] 跳过（需人工完成 {'、'.join(manual_pending)}）: {title}",
                                  "yellow")
                         else:
+                            failed_count += 1
                             progress_text = (
                                 f"{last_reported_progress[0]:.0f}%"
                                 if last_reported_progress[0] is not None else "-"
@@ -8129,6 +8143,7 @@ class AutoLearner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
+                    failed_count += 1
                     _log(f"[线程{wid+1}] 课程失败: {title} - {e}", "red")
                     progress_text = (
                         f"{last_reported_progress[0]:.0f}%"
@@ -8179,6 +8194,7 @@ class AutoLearner:
                     manual.report("已停止")
                 else:
                     _progress(_manual_progress_payload(manual_done[0], manual_total, "已停止"))
+        return completed_count, failed_count
 
     async def learn_from_urls(self, urls: List[str], workers: int = 1,
                                progress_callback=None, hours_callback=None, log_callback=None):
@@ -8191,6 +8207,7 @@ class AutoLearner:
         # 总数要等采集完才知道，先给一个"准备中"，让界面立刻有反馈。
         # 统一累加器：课程(门)+考试(场)折算到一个总分母，进度单调不回退。
         manual = _ManualProgress(_progress)
+        self.last_stats = (0, 0)
         _progress(_manual_progress_payload(0, 0, "准备中"))
 
         page = self.pages[0]
@@ -8280,13 +8297,17 @@ class AutoLearner:
                     # 详情页采集到的标题比单独粘贴课程路由更完整。
                     deduplicated_urls[course_url_indexes[url]] = task
             debug(f"手动模式课程URL开始学习: {len(deduplicated_urls)} 个")
-            await self._learn_course_urls(deduplicated_urls, workers, _log, _progress,
-                                          _hours, manual)
+            self.last_stats = await self._learn_course_urls(
+                deduplicated_urls, workers, _log, _progress, _hours, manual
+            )
 
         # 考试链接：与训练营课程页里的考试走完全相同的逻辑
         # （读题 → 问 DeepSeek → 回填提交 → 读成绩 → 未通过时询问是否重考）
         if exam_urls:
-            await self._learn_exam_urls(exam_urls, _log, _progress, manual)
+            exams = await self._learn_exam_urls(exam_urls, _log, _progress, manual)
+            succeeded, failed = self.last_stats
+            self.last_stats = (succeeded + exams.get("passed", 0),
+                               failed + exams.get("failed", 0) + exams.get("errors", 0))
 
         if not workshop_ids:
             if not course_urls and not exam_urls:
@@ -8423,11 +8444,14 @@ class AutoLearner:
                  "bold blue")
             debug(f"手动模式专题班开始学习: 池中 {len(all_tasks)} 门，"
                   f"待采集 {len(pending)} 个专题班，线程 {workers}")
+            earlier_success, earlier_failed = self.last_stats
             await self.parallel_learn_courses(
                 all_tasks, ws_locks, None, _progress, _hours, _log,
                 report_item_progress=True, total_ref=total_counter,
                 producer=collect_rest, manual_acc=manual,
             )
+            success, failed = self.last_stats
+            self.last_stats = (earlier_success + success, earlier_failed + failed)
         finally:
             await self._close_collection_page(page, collect_page)
 
