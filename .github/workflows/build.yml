@@ -6,14 +6,20 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Existing release version to rebuild (for example 2.3.7)"
+        description: "Version in the selected ref (without v)"
         required: true
         type: string
 
 env:
   RELEASE_REPO: signxer/Moisten
 
+permissions:
+  contents: write
+
 jobs:
+  native:
+    uses: ./.github/workflows/build-native.yml
+
   # ── Windows ──
   build-windows:
     runs-on: windows-latest
@@ -29,7 +35,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller pillow
+          pip install pyinstaller pillow pyyaml
 
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
@@ -40,17 +46,28 @@ jobs:
 
       - name: Get version
         id: version
+        env:
+          REQUESTED: ${{ inputs.release_version || github.ref_name }}
         shell: bash
         run: |
-          VERSION="${{ inputs.release_version || github.ref_name }}"
+          VERSION="$REQUESTED"
           VERSION="${VERSION#v}"
           echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
-          echo "${VERSION}" > VERSION
+          test "$VERSION" = "$(tr -d '\r\n' < VERSION)"
 
       - name: Build GUI EXE
         shell: bash
         # 注意：保持单行命令，多行 \ 续行在 Windows Git Bash 下会解析失败
         run: pyinstaller -F -w --icon=icon.ico --add-data="icon.png;." --add-data="VERSION;." --name=Moisten gui.py
+
+      - name: Launch frozen Windows dashboard without an account
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath .\dist\Moisten.exe -ArgumentList '--check-ui' -Wait -PassThru
+          if ($app.ExitCode -ne 0) { throw "Dashboard check failed ($($app.ExitCode))" }
 
       - name: Rename
         shell: bash
@@ -61,7 +78,7 @@ jobs:
         with:
           name: windows
           path: dist/*.exe
-          retention-days: 1
+          retention-days: 7
 
   # ── macOS ──
   # macos-latest = Apple Silicon（arm64），Intel Mac 不支持
@@ -79,18 +96,20 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip3 install -r requirements.txt
-          pip3 install pyinstaller
+          pip3 install pyinstaller pillow pyyaml
 
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Get version
         id: version
+        env:
+          REQUESTED: ${{ inputs.release_version || github.ref_name }}
         run: |
-          VERSION="${{ inputs.release_version || github.ref_name }}"
+          VERSION="$REQUESTED"
           VERSION="${VERSION#v}"
           echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
-          echo "${VERSION}" > VERSION
+          test "$VERSION" = "$(tr -d '\r\n' < VERSION)"
 
       - name: Create icon.icns
         run: |
@@ -155,7 +174,7 @@ jobs:
           done
           plutil -lint "$PLIST"
           # ad-hoc 深度签名：稳定应用身份，避免权限反复询问与 Dock 重复图标
-          codesign --force --deep --sign - Moisten.app 2>&1 || true
+          codesign --force --deep --sign - Moisten.app
           codesign -dv Moisten.app 2>&1 | head -5
           # 用 --component 而不是 --root 打包。
           #
@@ -189,41 +208,8 @@ jobs:
           cd "$OLDPWD"
           ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.pkg"
 
-          # ── DMG（带样式，主分发方式）──
-          # 用 create-dmg 做拖拽安装界面：背景图 + 图标位置 + Applications 软链。
-          # 失败时回落到 hdiutil，保证一定出包。
-          brew install create-dmg || true
-          if command -v create-dmg >/dev/null 2>&1; then
-            # 窗口尺寸必须与背景图一致（1408x928），否则 Finder 只显示
-            # 图片左上角一块，虚线框会跑到画面外或被裁掉。
-            # 图标坐标直接对齐背景图里实测的虚线框中心：
-            #   左框 (482,438)  右框 (925,437)  箭头 (704,453)
-            # 注意 create-dmg 的坐标是「绘图区」左上角为原点，
-            # 需扣除标题栏高度 28pt。
-            create-dmg \
-              --volname "Moisten" \
-              --volicon "icon.icns" \
-              --background "dmg_assets/dmg_background.png" \
-              --window-pos 200 120 \
-              --window-size 1408 928 \
-              --icon-size 128 \
-              --icon "Moisten.app" 482 410 \
-              --hide-extension "Moisten.app" \
-              --app-drop-link 925 409 \
-              --no-internet-enable \
-              "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg" \
-              "Moisten.app" || true
-          fi
-          if [ ! -f "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg" ]; then
-            echo "::warning::create-dmg 未生成，回落 hdiutil"
-            rm -rf dmg-files && mkdir -p dmg-files
-            cp -R Moisten.app dmg-files/
-            ln -sf /Applications dmg-files/Applications
-            hdiutil create -volname "Moisten" -srcfolder dmg-files \
-              -ov -format UDZO \
-              "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
-          fi
-          ls -la "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
+          python3 -m pip install dmgbuild==1.6.5
+          python3 dmg_assets/installer.py Moisten.app "dist/Moisten-${{ steps.version.outputs.VERSION }}-macOS.dmg"
 
           # 额外产出 .zip：自动更新用。
           # pkg 需要 root 授权（系统 installer），而 zip 解压后可直接替换 .app
@@ -243,11 +229,11 @@ jobs:
             dist/*.dmg
             dist/*.pkg
             dist/*.zip
-          retention-days: 1
+          retention-days: 7
 
   # ── Release ──
   release:
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -261,153 +247,45 @@ jobs:
         with:
           path: artifacts
 
-      - name: List files
-        run: find artifacts -type f
+      - name: Validate all packages and generate release metadata
+        run: |
+          python3 packaging/release_manifest.py > /tmp/releases.json
+          cat /tmp/releases.json
 
+      # Keep the original URLs working for existing Qt installations.
       - name: Create Release
-        id: release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_version && format('v{0}', inputs.release_version) || github.ref_name }}
-          generate_release_notes: true
-          overwrite_files: true
+          body_path: release-notes.md
           files: artifacts/**/*
 
-      - name: Sync to release repo
+      - name: Publish packages and manifest
         env:
           GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.release_version && format('v{0}', inputs.release_version) || github.ref_name }}"
-          # 只处理 tag 触发；手动触发（分支名）直接跳过，避免产生垃圾 release
-          case "$TAG" in v*) ;; *) echo "跳过：非 tag 触发 ($TAG)"; exit 0 ;; esac
-          VER="${TAG#v}"
-          # 从git commits自动生成更新日志
-          PREV_TAG=$(git tag --sort=-v:refname | grep -A1 "^${TAG}$" | tail -1 || true)
-          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
-            NOTES=$(git log ${PREV_TAG}..${TAG} --pretty=format:"- %s" --no-merges | head -20)
+          TAG="v$(cat VERSION)"
+          if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber artifacts/**/* SHA256SUMS.txt
+            gh release edit "$TAG" --repo "$RELEASE_REPO" --notes-file release-notes.md
           else
-            NOTES=$(git log --pretty=format:"- %s" --no-merges -10)
+            gh release create "$TAG" --repo "$RELEASE_REPO" --title "润物 Moisten $TAG" \
+              --notes-file release-notes.md artifacts/**/* SHA256SUMS.txt
           fi
-          # 已在发布提交中维护日志时，不再由 CI 重复追加同一版本。
-          if ! grep -qx "## ${VER}" CHANGELOG.md; then
-            NEW_CHANGELOG="# 更新日志
-
-            ## ${VER}
-            ${NOTES}
-            $(cat CHANGELOG.md)"
-            SHA=$(gh api repos/${{ github.repository }}/contents/CHANGELOG.md --jq '.sha' 2>/dev/null || echo "")
-            if [ -n "$SHA" ]; then
-              gh api repos/${{ github.repository }}/contents/CHANGELOG.md \
-                --method PUT \
-                --field message="docs: CHANGELOG ${VER}" \
-                --field content="$(echo "$NEW_CHANGELOG" | base64)" \
-                --field sha="$SHA"
-            fi
-          fi
-          # 创建release（发布仓库）
-          if gh release view "${TAG}" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-            gh release upload "${TAG}" --repo "$RELEASE_REPO" --clobber artifacts/**/*
-            gh release edit "${TAG}" --repo "$RELEASE_REPO" \
-              --title "润物 Moisten ${TAG}" \
-              --notes "$NOTES"
-          else
-            gh release create "${TAG}" \
-              --repo "$RELEASE_REPO" \
-              --title "润物 Moisten ${TAG}" \
-              --notes "$NOTES" \
-              artifacts/**/*
-          fi
-          # 更新releases.json（含更新日志）
-          WIN_SIZE=$(stat -c%s artifacts/**/*Windows*.exe 2>/dev/null || echo "0")
-          MAC_SIZE=$(stat -c%s artifacts/**/*macOS*.pkg 2>/dev/null || echo "0")
-          MAC_ZIP_SIZE=$(stat -c%s artifacts/**/*macOS*.zip 2>/dev/null || echo "0")
-          MAC_DMG_SIZE=$(stat -c%s artifacts/**/*macOS*.dmg 2>/dev/null || echo "0")
-          # 兜底：缺 zip 会把 size=0 写进清单，客户端下载必然失败。
-          # 宁可不写这一项（客户端自动回落 pkg），也不要写出坏条目。
-          if [ "$MAC_ZIP_SIZE" = "0" ]; then
-            echo "::warning::未找到 macOS .zip（免密更新不可用，客户端将回落 pkg）"
-          fi
-          NOTES_JSON=$(echo "$NOTES" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read().strip()))")
-          # 更新下载页，在 macOS 产物为 PKG 时展示安装器说明。
-          INDEX_SHA=$(gh api repos/$RELEASE_REPO/contents/index.html --jq '.sha')
-          gh api repos/$RELEASE_REPO/contents/index.html --jq '.content' | base64 -d > /tmp/moisten-index.html
+          gh api "repos/$RELEASE_REPO/releases/tags/$TAG" > /tmp/published.json
           python3 - <<'PY'
-          from pathlib import Path
-          path = Path("/tmp/moisten-index.html")
-          page = path.read_text(encoding="utf-8")
-          old = "                    const desc = a.name === 'Windows' ? 'Windows 10/11 (64-bit)' : 'macOS 12+ (Intel/Apple Silicon)';"
-          new = "                    const isMacPkg = a.name === 'macOS' && /\\.pkg$/i.test(a.file || '');\\n                    const desc = a.name === 'Windows'\\n                        ? 'Windows 10/11 (64-bit)'\\n                        : isMacPkg\\n                            ? 'macOS 安装器 · 双击安装'\\n                            : 'macOS 12+ (Intel/Apple Silicon)';"
-          if old in page:
-              page = page.replace(old, new.replace("\\n", "\n"))
-          elif new.replace("\\n", "\n") not in page:
-              raise SystemExit("下载页中的平台说明格式不符合预期，停止更新。")
-          path.write_text(page, encoding="utf-8")
+          import json
+          published = {a["name"]: a for a in json.load(open("/tmp/published.json"))["assets"]}
+          for asset in json.load(open("/tmp/releases.json"))["assets"]:
+              uploaded = published[asset["file"]]
+              if (uploaded["state"] != "uploaded" or uploaded["size"] != asset["size"]
+                      or uploaded["digest"] != "sha256:" + asset["sha256"]):
+                  raise SystemExit("Failed to verify " + asset["file"])
           PY
-          INDEX_CONTENT=$(base64 < /tmp/moisten-index.html | tr -d '\n')
-          gh api repos/$RELEASE_REPO/contents/index.html \
-            --method PUT \
-            --field message="docs: describe macOS pkg installer" \
-            --field content="$INDEX_CONTENT" \
-            --field sha="$INDEX_SHA"
-          # 用 python 生成清单再写出，避免 shell 拼接 JSON 出错。
-          # 关键：zip 缺失（size=0）时不写该项，客户端会自动回落 pkg，
-          # 而不是拿到一个 size=0 的坏条目导致下载必然失败。
-          export TAG VER WIN_SIZE MAC_SIZE MAC_ZIP_SIZE MAC_DMG_SIZE NOTES_JSON
-          python3 - > /tmp/releases.json <<'PYEOF'
-          import json, os
-          assets = [
-              {"name": "Windows", "file": f"Moisten-{os.environ['VER']}-Windows.exe",
-               "size": int(os.environ["WIN_SIZE"] or 0)},
-              {"name": "macOS", "file": f"Moisten-{os.environ['VER']}-macOS.pkg",
-               "size": int(os.environ["MAC_SIZE"] or 0)},
-          ]
-          zip_size = int(os.environ.get("MAC_ZIP_SIZE") or 0)
-          dmg_size = int(os.environ.get("MAC_DMG_SIZE") or 0)
-          if dmg_size > 0:
-              assets.append({"name": "macOS-dmg",
-                             "file": f"Moisten-{os.environ['VER']}-macOS.dmg",
-                             "size": dmg_size})
-          if zip_size > 0:
-              assets.append({"name": "macOS-zip",
-                             "file": f"Moisten-{os.environ['VER']}-macOS.zip",
-                             "size": zip_size})
-          data = {"tag": os.environ["TAG"], "assets": assets,
-                  "notes": json.loads(os.environ["NOTES_JSON"])}
-          print(json.dumps(data, ensure_ascii=False))
-          PYEOF
-          cat /tmp/releases.json
-          gh api repos/$RELEASE_REPO/contents/releases.json \
-            --method PUT \
-            --field message="update releases.json for ${TAG}" \
-            --field content="$(base64 < /tmp/releases.json)" \
-            --field sha="$(gh api repos/$RELEASE_REPO/contents/releases.json --jq '.sha')"
-
-      - name: Cleanup artifacts
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api repos/${{ github.repository }}/actions/artifacts --jq '.artifacts[].id' | \
-            while read id; do gh api repos/${{ github.repository }}/actions/artifacts/$id -X DELETE 2>/dev/null; done || true
-
-      - name: Update VERSION in repo
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ github.ref_name }}"
-          case "$TAG" in v*) ;; *) exit 0 ;; esac
-          VER="${TAG#v}"
-          if [ "$(cat VERSION)" = "$VER" ]; then
-            echo "VERSION 已是 ${VER}，无需重复写入"
-            exit 0
-          fi
-          SHA=$(gh api repos/${{ github.repository }}/contents/VERSION --jq '.sha' 2>/dev/null || echo "")
-          if [ -n "$SHA" ]; then
-            gh api repos/${{ github.repository }}/contents/VERSION \
-              --method PUT \
-              --field message="chore: VERSION ${VER}" \
-              --field content="$(echo -n "$VER" | base64)" \
-              --field sha="$SHA"
-          fi
+          # Do not modify the site or roll back the update feed on old rebuilds.
+          test "$(gh api repos/$RELEASE_REPO/releases/latest --jq .tag_name)" = "$TAG" || exit 0
+          gh api repos/$RELEASE_REPO/contents/releases.json --method PUT \
+            --field message="release: $TAG" \
+            --field content="$(base64 -w0 /tmp/releases.json)" \
+            --field sha="$(gh api repos/$RELEASE_REPO/contents/releases.json --jq '.sha')" --silent

@@ -182,6 +182,13 @@ struct TideMark: View {
             }
         }
         .frame(width: 48, height: 48)
+        .overlay {
+            Canvas { context, _ in
+                context.fill(Path(CGRect(x: 32, y: 11, width: 2, height: 2)), with: .color(Tide.sea))
+                context.fill(Path(CGRect(x: 36, y: 8, width: 2, height: 2)), with: .color(Tide.blue))
+                context.fill(Path(CGRect(x: 36, y: 13, width: 1, height: 1)), with: .color(Tide.cyan))
+            }
+        }
         .accessibilityHidden(true)
     }
 }

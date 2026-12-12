@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 from PySide6.QtCore import Qt, QSize, Signal, QRectF
-from PySide6.QtGui import QColor, QPalette, QPainter, QPixmap, QLinearGradient
+from PySide6.QtGui import QColor, QPalette, QPainter, QPixmap, QLinearGradient, QPainterPath
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QSizePolicy, QVBoxLayout,
     QDialog, QGraphicsDropShadowEffect, QProgressBar, QWidget,
@@ -205,17 +205,17 @@ def _stylesheet(t: ThemeTokens) -> str:
     QLabel#pageTitle {{ color: {t.text}; font-size: 26px; font-weight: 700; }}
     QLabel#pageSubtitle, QLabel#muted {{ color: {t.text_muted}; }}
     QLabel#dashboardGreeting {{ color: {t.text_muted}; font-size: 13px; }}
-    QLabel#dashboardTitle {{ color: {t.text}; font-size: 32px; font-weight: 800; }}
+    QLabel#dashboardTitle {{ color: {t.text}; font-size: 23px; font-weight: 750; }}
     QLabel#dashboardSubtitle {{ color: {t.text_muted}; font-size: 14px; }}
     QLabel#slogan {{ color: {slogan_color}; font-size: 13px; letter-spacing: 0.3px; }}
     QLabel#runtime {{ color: {t.text}; font-size: 17px; font-weight: 600; letter-spacing: 0.2px; }}
     QLabel#heroKicker {{ color: {t.accent_strong}; font-size: 12px; font-weight: 700; }}
-    QLabel#heroTitle {{ color: {t.text}; font-size: 22px; font-weight: 800; }}
+    QLabel#heroTitle {{ color: {t.text}; font-size: 27px; font-weight: 750; }}
     QLabel#heroHint {{ color: {t.text_muted}; font-size: 13px; }}
     QLabel#cardTitle {{ color: {t.text}; font-size: 18px; font-weight: 800; }}
     QLabel#cardMetric {{ color: {t.text}; font-size: 20px; font-weight: 800; }}
     QLabel#metricLabel {{ color: {t.text}; font-size: 13px; font-weight: 700; }}
-    QLabel#metricText {{ color: {t.text}; font-size: 15px; font-weight: 800; }}
+    QLabel#metricText {{ color: {t.text}; font-size: 18px; font-weight: 700; }}
     QLabel#tableStatus {{ border: none; border-radius: 14px; padding: 5px 14px; min-width: 70px; font-size: 13px; font-weight: 700; }}
     QLabel#tableStatus[kind="active"] {{ color: {status_active[0]}; background: {status_active[1]}; }}
     QLabel#tableStatus[kind="waiting"] {{ color: {status_waiting[0]}; background: {status_waiting[1]}; }}
@@ -266,7 +266,7 @@ def _stylesheet(t: ThemeTokens) -> str:
     QTableWidget::item {{ padding: 10px 8px; border-bottom: 1px solid {t.border}; }}
     QTableWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
     QHeaderView::section {{ background: {table_header}; color: {t.text_muted}; border: none; padding: 5px 8px; font-weight: 700; }}
-    QProgressBar {{ background: {progress_track}; color: {t.text}; border: none; border-radius: 7px; text-align: center; min-height: 14px; max-height: 14px; padding: 0; }}
+    QProgressBar {{ background: {progress_track}; color: {t.text}; border: none; border-radius: 7px; text-align: center; min-height: 0px; max-height: 14px; padding: 0; }}
     QProgressBar::chunk {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {progress_start}, stop:0.38 {progress_mid}, stop:0.72 #25BDBD, stop:1 {progress_end}); border-radius: 7px; min-width: 14px; margin: 0; }}
     QLabel#workerProgressPercent {{ color: {t.text}; font-size: 12px; font-weight: 500; }}
     QFrame#heroCard {{ background: transparent; border: none; border-radius: 20px; }}
@@ -619,7 +619,37 @@ class BrandMark(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         if not self._pixmap.isNull():
-            p.drawPixmap(QRectF(1, 1, 44, 44), self._pixmap, self._pixmap.rect())
+            if QApplication.instance().palette().window().color().lightness() < 128:
+                gradient = QLinearGradient(3, 3, 38, 41)
+                gradient.setColorAt(0, QColor("#20486b"))
+                gradient.setColorAt(1, QColor("#061127"))
+                p.setBrush(gradient)
+                p.setPen(QColor("#31506c"))
+                p.drawRoundedRect(4, 4, 38, 38, 10, 10)
+                # Clip the light tile using the same page silhouette as SwiftUI.
+                p.save()
+                p.translate(1, 1)
+                p.scale(44/1024, 44/1024)
+                mask = QPainterPath()
+                mask.moveTo(275, 349)
+                mask.quadTo(275, 314, 313, 313)
+                mask.cubicTo(396, 317, 484, 354, 526, 413)
+                mask.cubicTo(568, 351, 663, 313, 729, 309)
+                mask.quadTo(747, 308, 747, 328)
+                mask.lineTo(747, 592)
+                mask.quadTo(747, 641, 696, 647)
+                mask.cubicTo(602, 657, 550, 681, 523, 713)
+                mask.cubicTo(504, 664, 421, 641, 327, 633)
+                mask.quadTo(275, 629, 275, 583)
+                mask.closeSubpath()
+                p.setClipPath(mask)
+                p.drawPixmap(QRectF(0, 0, 1024, 1024), self._pixmap, self._pixmap.rect())
+                p.restore()
+            else:
+                p.drawPixmap(QRectF(1, 1, 44, 44), self._pixmap, self._pixmap.rect())
+            p.fillRect(31, 11, 2, 2, QColor("#13babb"))
+            p.fillRect(35, 8, 2, 2, QColor("#599fff"))
+            p.fillRect(35, 13, 1, 1, QColor("#12c9c1"))
         p.end()
 
 
@@ -628,7 +658,7 @@ class BrandNavigationWidget(NavigationWidget):
 
     def __init__(self, image_path: str, parent=None):
         super().__init__(False, parent)
-        self.setFixedHeight(154)
+        self.setFixedHeight(112)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 24, 16, 12)
         layout.setSpacing(4)
@@ -641,11 +671,8 @@ class BrandNavigationWidget(NavigationWidget):
         wordmark.setObjectName("brandTitle")
         top.addWidget(wordmark)
         layout.addLayout(top)
-        sub = QLabel("让学习 · 如水润物", self)
-        sub.setObjectName("brandSub")
-        layout.addWidget(sub)
 
     def setCompacted(self, isCompacted: bool):
         """官方基类会把自定义项强制设为 36px 高，这里保留品牌图标高度。"""
         super().setCompacted(isCompacted)
-        self.setFixedHeight(154)
+        self.setFixedHeight(112)

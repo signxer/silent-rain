@@ -22,13 +22,13 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QIcon, QPainter, QPainterPath, QPen, QBrush, QFontMetrics,
-    QLinearGradient, QRadialGradient, QPalette,
+    QPalette,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QFormLayout, QStackedWidget, QTableWidgetItem,
     QHeaderView, QScrollArea, QFrame,
-    QDialog, QLabel, QGraphicsEffect, QGraphicsOpacityEffect, QGraphicsDropShadowEffect,
+    QDialog, QLabel, QGraphicsEffect, QGraphicsOpacityEffect,
     QComboBox, QProgressBar, QSizePolicy,
 )
 
@@ -47,6 +47,8 @@ from qfluentwidgets import (
     NavigationInterface, NavigationItemPosition, NavigationWidget,
 )
 
+from flux_qt import ParticleCard
+from log_dock import LogDock
 from ui_theme import (
     BrandNavigationWidget, PageHeader, StepBar, SurfaceCard,
     RoundedGradientProgressBar, apply_theme, normalize_theme_mode, style_moisten_dialog,
@@ -85,6 +87,7 @@ class ElidedLabel(QLabel):
 
     def setElidedText(self, text):
         self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
         self._update_elided_text()
 
     def resizeEvent(self, event):
@@ -385,100 +388,6 @@ class _MetricIcon(QWidget):
         p.end()
 
 
-class _HeroCard(QFrame):
-    """覆盖整张 Hero 卡的冰蓝流体背景。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._wave_phase = 0.0
-
-    def set_wave_phase(self, phase):
-        self._wave_phase = float(phase)
-        self.update()
-
-    def paintEvent(self, event):
-        del event
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        if w < 2 or h < 2:
-            p.end()
-            return
-
-        card = QPainterPath()
-        card.addRoundedRect(0.5, 0.5, w - 1, h - 1, 20, 20)
-        p.setClipPath(card)
-
-        dark = _is_dark_theme()
-        base = QLinearGradient(0, 0, w, h)
-        if dark:
-            base.setColorAt(0.0, QColor(25, 39, 60, 250))
-            base.setColorAt(0.52, QColor(27, 48, 72, 245))
-            base.setColorAt(1.0, QColor(28, 61, 87, 245))
-        else:
-            base.setColorAt(0.0, QColor(255, 255, 255, 245))
-            base.setColorAt(0.52, QColor(246, 252, 255, 238))
-            base.setColorAt(1.0, QColor(226, 244, 255, 238))
-        p.fillPath(card, QBrush(base))
-
-        # 波纹覆盖整张卡，但把左侧文字区留在更干净的白色层次中。
-        phase = self._wave_phase
-
-        def wy(base, amplitude=0.012, shift=0.0):
-            return h * (base + amplitude * math.sin(phase * 0.78 + shift))
-
-        def wave(start_y, points, color, phase_offset=0.0, amplitude=0.045):
-            def traveling_y(x, y):
-                return y + h * amplitude * math.sin(
-                    (x / max(1, w)) * math.tau - phase + phase_offset
-                )
-
-            path = QPainterPath()
-            path.moveTo(-24, traveling_y(-24, wy(start_y, 0.010)))
-            for x, y, cx1, cy1, cx2, cy2 in points:
-                path.cubicTo(
-                    cx1, traveling_y(cx1, cy1),
-                    cx2, traveling_y(cx2, cy2),
-                    x, traveling_y(x, y),
-                )
-            path.lineTo(w + 24, h + 24)
-            path.lineTo(-24, h + 24)
-            path.closeSubpath()
-            p.fillPath(path, QColor(*color))
-
-        wave(0.73, [
-            (w * 0.22, wy(0.55, 0.016), w * 0.06, wy(0.70, 0.014), w * 0.11, wy(0.82, 0.014, 0.4)),
-            (w * 0.52, wy(0.74, 0.016, 0.8), w * 0.36, wy(0.38, 0.018, 0.3), w * 0.42, wy(0.90, 0.014, 0.5)),
-            (w * 0.78, wy(0.27, 0.014, 1.2), w * 0.62, wy(0.62, 0.016, 0.6), w * 0.70, wy(0.28, 0.014, 0.9)),
-            (w + 24, wy(0.10, 0.010, 1.5), w * 0.92, wy(0.04, 0.010, 1.0), w * 1.02, wy(0.15, 0.012, 1.3)),
-        ], (55, 143, 207, 54) if dark else (164, 215, 248, 58), 0.0, 0.052)
-        wave(0.82, [
-            (w * 0.30, wy(0.70, 0.018, 1.0), w * 0.10, wy(0.80, 0.014, 0.6), w * 0.19, wy(0.95, 0.016, 0.8)),
-            (w * 0.60, wy(0.84, 0.016, 1.6), w * 0.42, wy(0.56, 0.018, 1.0), w * 0.50, wy(0.98, 0.014, 1.3)),
-            (w * 0.84, wy(0.43, 0.014, 2.1), w * 0.70, wy(0.75, 0.016, 1.7), w * 0.77, wy(0.42, 0.014, 1.9)),
-            (w + 24, wy(0.22, 0.012, 2.4), w * 0.95, wy(0.13, 0.010, 2.0), w * 1.04, wy(0.26, 0.012, 2.2)),
-        ], (31, 124, 170, 42) if dark else (83, 199, 229, 28), 1.4, 0.038)
-        wave(0.64, [
-            (w * 0.44, wy(0.62, 0.014, 2.4), w * 0.22, wy(0.32, 0.014, 2.0), w * 0.32, wy(0.80, 0.016, 2.2)),
-            (w * 0.70, wy(0.34, 0.014, 2.9), w * 0.55, wy(0.55, 0.016, 2.5), w * 0.61, wy(0.32, 0.014, 2.7)),
-            (w + 24, wy(0.18, 0.010, 3.2), w * 0.84, wy(0.05, 0.010, 2.8), w * 0.95, wy(0.20, 0.012, 3.0)),
-        ], (145, 207, 242, 58) if dark else (255, 255, 255, 132), 2.5, 0.030)
-
-        # 参考稿中的细白边让波纹显得轻，而不是一块突兀的色块。
-        p.setPen(QPen(QColor(142, 207, 245, 135) if dark else QColor(255, 255, 255, 178), 1.4))
-        line = QPainterPath()
-        line.moveTo(-16, wy(0.73, 0.010))
-        line.cubicTo(w * 0.06, wy(0.68, 0.012), w * 0.15, wy(0.82, 0.014), w * 0.23, wy(0.55, 0.012))
-        line.cubicTo(w * 0.38, wy(0.34, 0.014), w * 0.46, wy(0.83, 0.014), w * 0.62, wy(0.34, 0.012))
-        line.cubicTo(w * 0.76, wy(0.08, 0.010), w * 0.89, wy(0.23, 0.012), w + 16, wy(0.09, 0.010))
-        p.drawPath(line)
-        p.setClipping(False)
-        p.setPen(QPen(QColor(166, 220, 248, 150) if dark else QColor(255, 255, 255, 220), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(0.5, 0.5, w - 1, h - 1, 20, 20)
-        p.end()
-
-
 # ─── Version & Update Check ────────────────────────────────────────
 
 
@@ -541,7 +450,7 @@ RESTART_FORCE_TIMEOUT = 90
 
 
 RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
-REPO_NAME = "signxer/silent-rain"
+REPO_NAME = "signxer/Moisten"
 
 # GitHub 加速代理（前缀拼接即可加速公开资源）。
 # 国内直连 github.com / raw.githubusercontent.com 经常超时，因此默认走加速节点，不通再退回直连。
@@ -2350,7 +2259,7 @@ class DashboardScreen(QWidget):
         self._runtime_start = None
         self._log_collapsed = False
         self._unread_logs = 0
-        self._wave_phase = 0.0
+        self._wave_time = 0.0
         self._progress_animations = {}
         self._worker_display_states = {}
         self._worker_cycle_index = 0
@@ -2384,7 +2293,7 @@ class DashboardScreen(QWidget):
         super().hideEvent(event)
 
     def set_motion_enabled(self, enabled):
-        """切换背景流体动效；减少动效时保留静态背景和进度反馈。"""
+        """切换书页粒子动效；减少动效时保留静态背景和进度反馈。"""
         enabled = bool(enabled)
         if enabled and self.isVisible():
             if not self._wave_timer.isActive():
@@ -2400,111 +2309,20 @@ class DashboardScreen(QWidget):
         if getattr(self.window(), "cfg_reduced_motion", False):
             self._wave_timer.stop()
             return
-        # 50ms tick + this angular step gives a calm ~6s loop. The previous
-        # smaller step changed the artwork too slowly to read as moving water.
-        self._wave_phase = (self._wave_phase + 0.052) % (math.pi * 2)
-        self.update()
-        hero = getattr(self, "current_card", None)
-        if hero is not None and hasattr(hero, "set_wave_phase"):
-            hero.set_wave_phase(self._wave_phase * 0.72)
-
-    def paintEvent(self, event):
-        """绘制参考稿中的冰蓝底色、柔光和水墨波纹。"""
-        del event
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        dark = _is_dark_theme()
-        base = QLinearGradient(0, 0, w, h)
-        if dark:
-            base.setColorAt(0.0, QColor("#111827"))
-            base.setColorAt(0.48, QColor("#152439"))
-            base.setColorAt(1.0, QColor("#162D43"))
-        else:
-            base.setColorAt(0.0, QColor("#F8FCFF"))
-            base.setColorAt(0.48, QColor("#EEF8FD"))
-            base.setColorAt(1.0, QColor("#E8F4FA"))
-        p.fillRect(self.rect(), QBrush(base))
-
-        # 顶部的蓝色冷光与右侧青色光晕
-        glow = QRadialGradient(w * 0.43, h * 0.13, max(w, h) * 0.42)
-        glow.setColorAt(0.0, QColor(53, 126, 205, 76) if dark else QColor(184, 225, 255, 118))
-        glow.setColorAt(0.7, QColor(65, 145, 214, 20) if dark else QColor(220, 244, 255, 28))
-        glow.setColorAt(1.0, QColor(65, 145, 214, 0) if dark else QColor(220, 244, 255, 0))
-        p.fillRect(self.rect(), QBrush(glow))
-        teal = QRadialGradient(w * 0.83, h * 0.36, max(w, h) * 0.27)
-        teal.setColorAt(0.0, QColor(40, 170, 178, 34) if dark else QColor(144, 231, 222, 52))
-        teal.setColorAt(1.0, QColor(40, 170, 178, 0) if dark else QColor(144, 231, 222, 0))
-        p.fillRect(self.rect(), QBrush(teal))
-
-        phase = self._wave_phase
-
-        def wy(base, amplitude=0.014, shift=0.0):
-            return h * (base + amplitude * math.sin(phase * 0.62 + shift))
-
-        def wave(points, color, phase_offset=0.0, amplitude=0.025):
-            def traveling_y(x, y):
-                return y + h * amplitude * math.sin(
-                    (x / max(1, w)) * math.tau - phase + phase_offset
-                )
-
-            path = QPainterPath()
-            path.moveTo(0, traveling_y(0, points[0][1]))
-            for x, y, cx1, cy1, cx2, cy2 in points[1:]:
-                path.cubicTo(
-                    cx1, traveling_y(cx1, cy1),
-                    cx2, traveling_y(cx2, cy2),
-                    x, traveling_y(x, y),
-                )
-            path.lineTo(w, h)
-            path.lineTo(0, h)
-            path.closeSubpath()
-            p.fillPath(path, QColor(*color))
-
-        wave([
-            (0, wy(0.74, 0.012)),
-            (w * 0.24, wy(0.67, 0.016), w * 0.07, wy(0.67, 0.014), w * 0.14, wy(0.82, 0.014, 0.4)),
-            (w * 0.48, wy(0.78, 0.016, 0.8), w * 0.34, wy(0.61, 0.014, 0.3), w * 0.41, wy(0.84, 0.016, 0.5)),
-            (w, wy(0.64, 0.014, 1.2), w * 0.74, wy(0.72, 0.014, 0.6), w * 0.86, wy(0.56, 0.016, 0.9)),
-        ], (44, 106, 157, 48) if dark else (169, 219, 247, 54), 0.0, 0.026)
-        wave([
-            (0, wy(0.83, 0.014, 1.0)),
-            (w * 0.25, wy(0.76, 0.016, 1.4), w * 0.10, wy(0.78, 0.014, 1.0), w * 0.16, wy(0.92, 0.016, 1.2)),
-            (w * 0.58, wy(0.84, 0.016, 1.8), w * 0.36, wy(0.65, 0.014, 1.4), w * 0.47, wy(0.92, 0.016, 1.6)),
-            (w, wy(0.73, 0.014, 2.2), w * 0.76, wy(0.72, 0.014, 1.8), w * 0.89, wy(0.64, 0.016, 2.0)),
-        ], (36, 91, 140, 32) if dark else (117, 190, 238, 35), 1.2, 0.021)
-        # 左下角的纸张颗粒与小点，模拟参考稿的手绘留白。
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(94, 157, 211, 35) if dark else QColor(92, 165, 222, 42))
-        for x, y, r in ((26, h - 78, 2), (42, h - 56, 1), (56, h - 101, 2),
-                        (72, h - 68, 1), (96, h - 42, 2), (118, h - 82, 1)):
-            p.drawEllipse(x, y, r * 2, r * 2)
-        p.end()
+        if not self.window().isMinimized() and self.window().isActiveWindow():
+            self._wave_time += self._wave_timer.interval() / 1000
+            self.current_card.set_phase(self._wave_time)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._place_slogan()
-
-    def _place_slogan(self):
-        """让 slogan 固定贴在工具栏上方，避免被垂直布局越推越远。"""
-        slogan = getattr(self, "_slogan", None)
-        toolbar = getattr(self, "_toolbar", None)
-        button = getattr(self, "btn_stop", None)
-        if slogan is None or toolbar is None or button is None:
-            return
-        toolbar_rect = toolbar.geometry()
-        button_top = toolbar_rect.top() + button.geometry().top()
-        # 以工作区右侧内容边界为锚点，和最右侧文档图标保持同一条右边界。
-        x = self.width() - 28 - slogan.width()
-        y = button_top - slogan.height() - 6
-        slogan.move(max(0, x), max(0, y))
-        slogan.raise_()
+        self.current_card.setFixedHeight(max(152, min(236, int(self.height() * 0.26))))
+        self.log_card.setFixedHeight(max(146, min(204, int(self.height() * 0.23))))
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
         # 背景仍由 DashboardScreen 铺满工作区，内容卡片保留参考稿中的呼吸边距。
-        layout.setContentsMargins(28, 28, 28, 8)
-        layout.setSpacing(16)
+        layout.setContentsMargins(22, 14, 22, 16)
+        layout.setSpacing(12)
 
         def icon_box(kind, color="#2B83F6"):
             box = QFrame(self)
@@ -2516,13 +2334,6 @@ class DashboardScreen(QWidget):
             icon_widget = _MetricIcon(kind, color, box)
             box_layout.addWidget(icon_widget, 0, Qt.AlignCenter)
             return box
-
-        def add_shadow(widget, blur=28, offset_y=8, alpha=36):
-            effect = QGraphicsDropShadowEffect(widget)
-            effect.setBlurRadius(blur)
-            effect.setOffset(0, offset_y)
-            effect.setColor(QColor(0, 0, 0, 75 if _is_dark_theme() else alpha))
-            widget.setGraphicsEffect(effect)
 
         def text_label(text, object_name):
             label = QLabel(text, self)
@@ -2537,33 +2348,13 @@ class DashboardScreen(QWidget):
             )
             return divider
 
-        # 顶部品牌标题与会话工具栏。slogan 作为独立浮层贴在工具栏上方，
-        # 这样可以精确控制它与按钮的留白。
-        header_wrap = QVBoxLayout()
-        header_wrap.setContentsMargins(0, 0, 0, 0)
-        header_wrap.setSpacing(0)
-
         header = QHBoxLayout()
         header.setSpacing(12)
-        intro = QVBoxLayout()
-        intro.setSpacing(2)
-        greeting = QLabel("专注学习 · 持续成长")
-        greeting.setObjectName("dashboardGreeting")
-        intro.addWidget(greeting)
-        title = QLabel(f"润物 Moisten <span style='font-size:14px; color:#91A9C2;'>v{CURRENT_VERSION}</span>")
-        title.setTextFormat(Qt.RichText)
-        title.setObjectName("dashboardTitle")
-        intro.addWidget(title)
-        subtitle = QLabel("")
-        subtitle.setObjectName("dashboardSubtitle")
-        subtitle.setFixedHeight(2)
-        header.addLayout(intro)
+        header.addWidget(text_label("学习概览", "dashboardTitle"))
         header.addStretch()
-
-        # 工具栏整体略向下，并与左侧标题区域的底边对齐。
         toolbar = QWidget(self)
         toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(0, 8, 0, 0)
+        toolbar_layout.setContentsMargins(0, 0, 0, 0)
         toolbar_layout.setSpacing(12)
 
         self.lbl_mode = CaptionLabel("")
@@ -2584,9 +2375,9 @@ class DashboardScreen(QWidget):
 
         self.btn_stop = TransparentToolButton(self)
         self.btn_stop.setObjectName("topIconButton")
-        self.btn_stop.setIcon(FIF.PAUSE)
+        self.btn_stop.setIcon(FIF.POWER_BUTTON)
         self.btn_stop.setEnabled(False)
-        self.btn_stop.setIconSize(QSize(22, 22))
+        self.btn_stop.setIconSize(QSize(19, 19))
         self.btn_stop.setFixedSize(42, 40)
         self.btn_stop.setToolTip("停止学习")
         self.btn_stop.clicked.connect(self._on_stop_clicked)
@@ -2596,7 +2387,7 @@ class DashboardScreen(QWidget):
         btn_update = TransparentToolButton(self)
         btn_update.setObjectName("topIconButton")
         btn_update.setIcon(FIF.CLOUD)
-        btn_update.setIconSize(QSize(22, 22))
+        btn_update.setIconSize(QSize(19, 19))
         btn_update.setFixedSize(42, 40)
         btn_update.setToolTip("检查更新")
         btn_update.clicked.connect(self._check_update_manual)
@@ -2605,39 +2396,29 @@ class DashboardScreen(QWidget):
         self.btn_log_open = TransparentToolButton(self)
         self.btn_log_open.setObjectName("topIconButton")
         self.btn_log_open.setIcon(FIF.DOCUMENT)
-        self.btn_log_open.setIconSize(QSize(22, 22))
+        self.btn_log_open.setIconSize(QSize(19, 19))
         self.btn_log_open.setFixedSize(42, 40)
         self.btn_log_open.setToolTip("展开日志")
         self.btn_log_open.clicked.connect(self._toggle_log)
         toolbar_layout.addWidget(self.btn_log_open)
-        header.addWidget(toolbar, 0, Qt.AlignBottom)
-        header_wrap.addLayout(header)
-        layout.addLayout(header_wrap)
-        self._toolbar = toolbar
-        self._slogan = QLabel("让知识，如水般滋养成长", self)
-        self._slogan.setObjectName("slogan")
-        self._slogan.adjustSize()
-        QTimer.singleShot(0, self._place_slogan)
-
-        # 当前任务 Hero 卡：进度条与可识别的课程意象
-        self.current_card = _HeroCard(self)
-        self.current_card.setObjectName("heroCard")
+        header.addWidget(toolbar)
+        layout.addLayout(header)
+        self.current_card = ParticleCard(self)
         hero_layout = QHBoxLayout(self.current_card)
-        hero_layout.setContentsMargins(24, 20, 20, 20)
-        hero_layout.setSpacing(18)
-        hero_layout.addWidget(icon_box("book", "#256BD3"))
+        hero_layout.setContentsMargins(28, 16, 24, 16)
         hero_text_widget = QWidget(self.current_card)
         hero_text = QVBoxLayout(hero_text_widget)
         hero_text.setContentsMargins(0, 0, 0, 0)
-        hero_text.setSpacing(7)
-        kicker = QLabel("当前任务")
+        hero_text.setSpacing(10)
+        hero_text.setAlignment(Qt.AlignVCenter)
+        kicker = QLabel("●   当前课程")
         kicker.setObjectName("heroKicker")
         hero_text.addWidget(kicker)
         self.lbl_current_task = ElidedLabel()
         self.lbl_current_task.setElidedText("尚未开始学习")
         self.lbl_current_task.setObjectName("heroTitle")
         hero_text.addWidget(self.lbl_current_task)
-        self.lbl_current_hint = QLabel("启动后，这里会显示当前 worker 正在处理的课程")
+        self.lbl_current_hint = QLabel("开始学习后，在这里查看当前课程和进度")
         self.lbl_current_hint.setObjectName("heroHint")
         self.lbl_current_hint.setWordWrap(False)
         hero_text.addWidget(self.lbl_current_hint)
@@ -2645,44 +2426,22 @@ class DashboardScreen(QWidget):
         self._hero_transition_effect.setOpacity(1.0)
         hero_text_widget.setGraphicsEffect(self._hero_transition_effect)
         self._hero_text_widget = hero_text_widget
-        self.current_progress = QProgressBar(self)
+        self.current_progress = RoundedGradientProgressBar()
         self.current_progress.setRange(0, 100)
         self.current_progress.setValue(0)
-        self.current_progress.setFormat("%p%")
-        self.current_progress.setFixedHeight(18)
-        # 参考稿的 Hero 卡只保留任务信息，进度条放在“学习目标”卡内。
-        self.current_progress.setVisible(False)
-        hero_layout.addWidget(hero_text_widget, 1)
-
-        hero_art = QFrame(self.current_card)
-        hero_art.setObjectName("heroArt")
-        hero_art.setFixedWidth(360)
-        art_layout = QVBoxLayout(hero_art)
-        art_layout.setContentsMargins(22, 18, 22, 18)
-        art_layout.setSpacing(3)
-        art_label = QLabel("在真实的场景中")
-        art_label.setObjectName("heroTitle")
-        art_layout.addWidget(art_label)
-        art_hint = QLabel("遇见更大的可能")
-        art_hint.setObjectName("heroHint")
-        art_layout.addWidget(art_hint)
-        art_layout.addStretch()
-        hero_layout.addWidget(hero_art)
+        self.current_progress.setFixedHeight(7)
+        self.current_progress.setTextVisible(False)
+        hero_text.insertWidget(2, self.current_progress)
+        hero_layout.addWidget(hero_text_widget, 5)
+        hero_layout.addStretch(6)
         layout.addWidget(self.current_card)
-        add_shadow(self.current_card, blur=30, offset_y=10, alpha=42)
 
-        # Main area: 信息卡片 + 进度表，日志仍保留为可折叠侧栏
-        main_area = QHBoxLayout()
-        main_area.setSpacing(16)
-        left = QVBoxLayout()
-        left.setSpacing(16)
         info_row = QHBoxLayout()
-        info_row.setSpacing(16)
-
+        info_row.setSpacing(12)
         hours_card = SurfaceCard(self)
         hl = QVBoxLayout(hours_card)
-        hl.setContentsMargins(20, 18, 20, 16)
-        hl.setSpacing(12)
+        hl.setContentsMargins(18, 10, 18, 12)
+        hl.setSpacing(6)
         hl_title = QHBoxLayout()
         hl_title.addWidget(icon_box("clock", "#2B83F6"))
         hl_title.addWidget(text_label("训练学时", "cardTitle"))
@@ -2696,11 +2455,10 @@ class DashboardScreen(QWidget):
         metrics.setContentsMargins(0, 0, 0, 0)
         metrics.setSpacing(0)
 
-        def metric_column(kind, color, label, value_widget):
+        def metric_column(label, value_widget):
             col = QVBoxLayout()
             col.setAlignment(Qt.AlignCenter)
             col.setSpacing(5)
-            col.addWidget(_MetricIcon(kind, color, self), 0, Qt.AlignHCenter)
             caption = QLabel(label)
             caption.setObjectName("metricLabel")
             caption.setAlignment(Qt.AlignCenter)
@@ -2714,7 +2472,7 @@ class DashboardScreen(QWidget):
         self.lbl_central = QLabel("-- 学时")
         self.lbl_online = QLabel("-- 学时")
         self.lbl_session = QLabel("-- 学时")
-        metrics.addLayout(metric_column("cap", "#2B83F6", "集中培训", self.lbl_central), 1)
+        metrics.addLayout(metric_column("集中培训", self.lbl_central), 1)
         separator1 = QFrame(self)
         separator1.setFrameShape(QFrame.VLine)
         separator1.setFrameShadow(QFrame.Plain)
@@ -2722,7 +2480,7 @@ class DashboardScreen(QWidget):
             f"color: {'#34465D' if _is_dark_theme() else '#DDEAF5'};"
         )
         metrics.addWidget(separator1)
-        metrics.addLayout(metric_column("laptop", "#1FB8C4", "网络自学", self.lbl_online), 1)
+        metrics.addLayout(metric_column("网络自学", self.lbl_online), 1)
         separator2 = QFrame(self)
         separator2.setFrameShape(QFrame.VLine)
         separator2.setFrameShadow(QFrame.Plain)
@@ -2730,19 +2488,18 @@ class DashboardScreen(QWidget):
             f"color: {'#34465D' if _is_dark_theme() else '#DDEAF5'};"
         )
         metrics.addWidget(separator2)
-        metrics.addLayout(metric_column("ribbon", "#F2B35C", "本次已学", self.lbl_session), 1)
+        metrics.addLayout(metric_column("本次已学", self.lbl_session), 1)
         hl.addLayout(metrics, 1)
         self.sparkline = _Sparkline()
         self.sparkline.setFixedHeight(1)
         info_row.addWidget(hours_card, 1)
-        add_shadow(hours_card)
 
         goal_card = SurfaceCard(self)
         gl = QHBoxLayout(goal_card)
-        gl.setContentsMargins(20, 18, 20, 18)
+        gl.setContentsMargins(18, 10, 18, 12)
         gl.setSpacing(18)
         gl_left = QVBoxLayout()
-        gl_left.setSpacing(8)
+        gl_left.setSpacing(6)
         gl_title = QHBoxLayout()
         gl_title.addWidget(icon_box("target", "#1FB8B7"))
         gl_title.addWidget(text_label("学习目标", "cardTitle"))
@@ -2751,35 +2508,31 @@ class DashboardScreen(QWidget):
         self.lbl_goal_info = BodyLabel("--")
         self.lbl_goal_info.setWordWrap(True)
         gl_left.addWidget(self.lbl_goal_info)
-        self.goal_progress = QProgressBar(self)
+        self.goal_progress = RoundedGradientProgressBar(self)
         self.goal_progress.setRange(0, 100)
         self.goal_progress.setValue(0)
         self.goal_progress.setTextVisible(False)
-        self.goal_progress.setFixedHeight(13)
+        self.goal_progress.setFixedHeight(7)
         gl_left.addWidget(self.goal_progress)
-        goal_note = QLabel("按计划完成学习任务，持续提升专业能力")
-        goal_note.setObjectName("cardMeta")
-        gl_left.addWidget(goal_note)
         self.lbl_eta = CaptionLabel("")
         self.lbl_eta.setObjectName("cardMeta")
         gl_left.addWidget(self.lbl_eta)
         gl_left.addStretch()
         gl.addLayout(gl_left, 1)
         self.progress_ring = _GoalRing()
-        self.progress_ring.setFixedSize(116, 116)
+        self.progress_ring.setFixedSize(88, 88)
         self.progress_ring.setValue(0)
         self.progress_ring.setTextVisible(True)
         gl.addWidget(self.progress_ring)
         info_row.addWidget(goal_card, 1)
-        add_shadow(goal_card)
-        left.addLayout(info_row)
+        layout.addLayout(info_row)
 
         table_card = SurfaceCard(self)
         tl = QVBoxLayout(table_card)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
         table_header = QHBoxLayout()
-        table_header.setContentsMargins(20, 16, 20, 12)
+        table_header.setContentsMargins(18, 8, 18, 6)
         table_header.setSpacing(10)
         table_header.addWidget(icon_box("bars", "#2B83F6"))
         table_header.addWidget(text_label("学习进度", "cardTitle"))
@@ -2787,7 +2540,7 @@ class DashboardScreen(QWidget):
         self.lbl_progress_summary = CaptionLabel("")
         self.lbl_progress_summary.setObjectName("cardMeta")
         table_header.addWidget(self.lbl_progress_summary)
-        table_header.addWidget(text_label("⋮", "heroKicker"))
+        table_header.addWidget(text_label("点击课程切换焦点", "cardMeta"))
         tl.addLayout(table_header)
 
         self.table = TableWidget()
@@ -2804,69 +2557,35 @@ class DashboardScreen(QWidget):
         # 进度条需要足够宽来分辨百分比；课程列继续使用剩余空间。
         self.table.setColumnWidth(2, 170)
         self.table.setColumnWidth(3, 84)
-        self.table.setColumnWidth(4, 180)
+        self.table.setColumnWidth(4, 144)
         self.table.setEditTriggers(TableWidget.NoEditTriggers)
         self.table.setSelectionMode(TableWidget.NoSelection)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.verticalHeader().setDefaultSectionSize(46)
         self.table.setBorderRadius(8)
         tl.addWidget(self.table)
-        left.addWidget(table_card, 1)
-        add_shadow(table_card, blur=30, offset_y=9, alpha=34)
-        main_area.addLayout(left, 1)
-
-        # 日志侧栏：默认折叠，异常或用户主动打开时展示
-        self.log_card = SurfaceCard(self)
-        self.log_card.setFixedWidth(360)
-        ll = QVBoxLayout(self.log_card)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(0)
-        log_header = QHBoxLayout()
-        log_header.setContentsMargins(18, 14, 18, 10)
-        log_header.addWidget(icon_box("book", "#2B83F6"))
-        log_header.addWidget(text_label("运行日志", "cardTitle"))
-        log_header.addStretch()
-        self.btn_log_toggle = ToolButton(FIF.CHEVRON_RIGHT)
-        self.btn_log_toggle.setToolTip("折叠日志")
-        self.btn_log_toggle.clicked.connect(self._toggle_log)
-        log_header.addWidget(self.btn_log_toggle)
-        self.lbl_log_badge = CaptionLabel("")
-        self.lbl_log_badge.setObjectName("statusPill")
-        self.lbl_log_badge.hide()
-        log_header.addWidget(self.lbl_log_badge)
-        ll.addLayout(log_header)
-        self.log_view = PlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(500)
-        ll.addWidget(self.log_view)
-        main_area.addWidget(self.log_card)
-        add_shadow(self.log_card)
-        layout.addLayout(main_area, 1)
-        footer = QHBoxLayout()
-        footer.setContentsMargins(4, 0, 4, 0)
-        footer_left = QLabel(f"润物 Moisten   v{CURRENT_VERSION}    |    学而不止 · 润物无声")
-        footer_left.setObjectName("cardMeta")
-        footer_right = QLabel("今天也在进步  ♡")
-        footer_right.setObjectName("cardMeta")
-        footer.addWidget(footer_left)
-        footer.addStretch()
-        footer.addWidget(footer_right)
-        layout.addLayout(footer)
-        # 当前任务优先；日志在有异常或用户主动展开时占用空间。
+        self.table.cellClicked.connect(self._focus_worker)
+        layout.addWidget(table_card, 1)
+        self.log_card = LogDock(self)
+        self.log_card.closeRequested.connect(self._toggle_log)
+        layout.addWidget(self.log_card)
         self._toggle_log()
+
+    def _focus_worker(self, row, column):
+        for snapshot in self._worker_cycle_candidates():
+            if snapshot["wid"] == row:
+                self._display_worker_snapshot(snapshot)
+                if self._worker_cycle_timer.isActive():
+                    self._worker_cycle_timer.start()
+                break
 
     def _toggle_log(self):
         self._log_collapsed = not self._log_collapsed
         self.log_card.setVisible(not self._log_collapsed)
-        self.log_view.setVisible(not self._log_collapsed)
-        self.btn_log_toggle.setIcon(FIF.LEFT_ARROW if self._log_collapsed else FIF.CHEVRON_RIGHT)
-        self.btn_log_toggle.setToolTip("展开日志" if self._log_collapsed else "折叠日志")
-        self.btn_log_open.setToolTip("展开日志" if self._log_collapsed else "折叠日志")
-        if not self._log_collapsed:
-            self._unread_logs = 0
-            self.lbl_log_badge.setText("")
-            self.lbl_log_badge.hide()
+        self.btn_log_open.setToolTip("展开日志" if self._log_collapsed else "收起日志")
+        self._unread_logs = 0
 
     def _on_stop_clicked(self):
         worker = getattr(self, "_worker", None)
@@ -2886,7 +2605,7 @@ class DashboardScreen(QWidget):
             # 没有运行中的会话时别空转定时器（防御性，避免误启动后白耗 CPU）
             self._runtime_timer.stop()
             return
-        elapsed = max(0, int(__import__("time").time() - self._runtime_start))
+        elapsed = max(0, int(time.monotonic() - self._runtime_start))
         self.lbl_runtime.setText(f"{elapsed // 3600:02d}:{elapsed % 3600 // 60:02d}:{elapsed % 60:02d}")
 
     def _stop_current_learning(self):
@@ -2932,16 +2651,28 @@ class DashboardScreen(QWidget):
             self._restart_timer.start()
             return
 
+        for animation in self._progress_animations.values():
+            try:
+                animation.stop()
+            except RuntimeError:
+                pass  # Qt deletes completed animations.
+        self._progress_animations.clear()
+        self._on_eta_reset()
+        self._session_start_total = None
+        self._hours_history.clear()
+        self.lbl_session.setText("-- 学时")
+        self.lbl_runtime.setText("00:00:00")
         self._worker_display_states.clear()
         self._worker_cycle_index = 0
         self._hero_worker_id = None
         self._pending_hero_snapshot = None
         self._hero_transition_effect.setOffsetY(0.0)
         self._hero_transition_effect.setOpacity(1.0)
-        self._runtime_start = __import__("time").time()
+        self._runtime_start = time.monotonic()
         self._runtime_timer.start()
         self.lbl_session_state.setText("初始化")
         self.lbl_current_task.setElidedText("正在准备学习任务…")
+        self.current_progress.setVisible(True)
         self.lbl_current_hint.setText("正在启动浏览器并读取课程列表")
         self.btn_stop.setEnabled(True)
         self.current_progress.setValue(0)
@@ -3093,7 +2824,7 @@ class DashboardScreen(QWidget):
             bar.setRange(0, 100)
             bar.setValue(0)
             bar.setTextVisible(False)
-            bar.setFixedHeight(13)
+            bar.setFixedHeight(7)
             progress_cell = QWidget()
             progress_layout = QHBoxLayout(progress_cell)
             progress_layout.setContentsMargins(6, 4, 6, 4)
@@ -3393,30 +3124,13 @@ class DashboardScreen(QWidget):
 
     # ── Slots ──
 
-    # 日志/状态颜色（浅色主题可读）
-    _LOG_COLORS = {
-        "red": "#d64545",
-        "yellow": "#c99700",
-        "green": "#2e9e5b",
-        "bold green": "#23814a",
-        "blue": "#3b82c4",
-        "bold blue": "#2563a8",
-    }
-
     def _on_log(self, msg, style):
-        ts = datetime.now().strftime("%H:%M:%S")
-        color = self._LOG_COLORS.get(str(style).lower(), "")
-        safe = str(msg).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        if color:
-            self.log_view.appendHtml(f'<span style="color:{color};">[{ts}] {safe}</span>')
-        else:
-            self.log_view.appendHtml(f"[{ts}] {safe}")
+        level = self.log_card.add(msg, style)
         if self._log_collapsed:
             self._unread_logs += 1
-            self.lbl_log_badge.setText(str(self._unread_logs))
-            self.lbl_log_badge.show()
-        if str(style).lower() in {"red", "yellow"} and self._log_collapsed:
-            self._toggle_log()
+            self.btn_log_open.setToolTip(f"展开日志 · {self._unread_logs} 条新消息")
+            if level >= 2:
+                self._toggle_log()
 
     def _animate_progress_bar(self, bar, target, duration=280):
         """让实时进度变化有明确反馈，同时在减少动效时立即更新。"""
@@ -3459,6 +3173,11 @@ class DashboardScreen(QWidget):
         else:
             self.lbl_current_hint.setText(
                 f"线程 {wid + 1} · {snapshot.get('status', '-')} · {snapshot.get('progress', '-')}")
+        try:
+            percent = int(float(str(snapshot.get("progress", "")).rstrip("%")))
+        except (ValueError, OverflowError):
+            percent = 0
+        self._animate_progress_bar(self.current_progress, percent)
         self._hero_worker_id = wid
 
     def _display_worker_snapshot(self, snapshot, animate=True):
@@ -3628,7 +3347,7 @@ class DashboardScreen(QWidget):
             self._apply_manual_progress(data)
             return
         wid = data.get("wid", 0)
-        if wid >= self.table.rowCount():
+        if not isinstance(wid, int) or not 0 <= wid < self.table.rowCount():
             return
 
         def _item(text, color=None):
@@ -3637,7 +3356,9 @@ class DashboardScreen(QWidget):
                 it.setForeground(QColor(color))
             return it
 
-        self.table.setItem(wid, 1, _item(data.get("course", "-")))
+        course_item = _item(data.get("course", "-"))
+        course_item.setToolTip(str(data.get("course", "-")))
+        self.table.setItem(wid, 1, course_item)
         progress_text = str(data.get("progress", "-"))
         if wid < len(getattr(self, "_progress_bars", [])):
             try:
@@ -3645,10 +3366,9 @@ class DashboardScreen(QWidget):
                 self._animate_progress_bar(self._progress_bars[wid], pct)
                 if wid < len(getattr(self, "_progress_labels", [])):
                     self._progress_labels[wid].setText(f"{pct}%")
-                if wid == 0:
-                    self._animate_progress_bar(self.current_progress, pct)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError, OverflowError):
+                self._animate_progress_bar(self._progress_bars[wid], 0)
+                self._progress_labels[wid].setText("—")
         status = str(data.get("status", "-"))
         course = str(data.get("course", "-")).strip()
         eta_text = self._worker_eta(
@@ -3802,16 +3522,13 @@ class DashboardScreen(QWidget):
         """计算ETA秒数，用首尾点+平滑过滤"""
         history = self._progress_history
         if len(history) < 2:
-            if pct_f > 0 and self._learn_start_time:
-                elapsed = now - self._learn_start_time
-                return elapsed * (100 - pct_f) / pct_f
             return None
         # 取首尾两点算平均速率（最稳定）
         t0, p0 = history[0]
         t_last, p_last = history[-1]
         dt = t_last - t0
         dp = p_last - p0
-        if dp > 0 and dt > 0:
+        if dp > 0 and dt >= 1:
             rate = dp / dt  # pct/秒
             return (100 - p_last) / rate
         return None
@@ -4063,6 +3780,7 @@ class DashboardScreen(QWidget):
         self.btn_stop.setEnabled(False)
         self.lbl_session_state.setText("已完成" if not failed else "已完成 · 有失败")
         self.lbl_current_task.setElidedText("本次学习已结束")
+        self.current_progress.setVisible(False)
         self.lbl_current_hint.setText(f"成功 {success} 门 · 失败 {failed} 门")
         # 表格标题栏显示汇总
         if success or failed:
@@ -4391,68 +4109,13 @@ class DashboardScreen(QWidget):
 from PySide6.QtWidgets import QMainWindow
 
 
-class _NavigationRail(NavigationInterface):
-    """参考稿侧边栏：保留清爽导航，同时在底部补一层低对比度水波纹。"""
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        if w < 2 or h < 120:
-            p.end()
-            return
-        dark = _is_dark_theme()
-
-        p.save()
-        p.setClipRect(0, max(0, h - 245), w, 245)
-        p.translate(10, 0)
-
-        def rounded_wave(start_y, controls, color):
-            path = QPainterPath()
-            path.moveTo(-24, h * start_y)
-            for cx, cy, x, y in controls:
-                path.quadTo(cx, cy, x, y)
-            path.lineTo(w + 24, h + 24)
-            path.lineTo(-24, h + 24)
-            path.closeSubpath()
-            p.fillPath(path, QColor(*color))
-
-        rounded_wave(0.90, [
-            (w * 0.10, h * 0.78, w * 0.28, h * 0.88),
-            (w * 0.46, h * 0.99, w * 0.64, h * 0.87),
-            (w * 0.88, h * 0.72, w + 24, h * 0.82),
-        ], (45, 107, 159, 48) if dark else (164, 215, 247, 50))
-        rounded_wave(0.96, [
-            (w * 0.16, h * 0.86, w * 0.36, h * 0.94),
-            (w * 0.58, h * 1.00, w * 0.76, h * 0.91),
-            (w * 0.98, h * 0.82, w + 24, h * 0.88),
-        ], (33, 84, 133, 34) if dark else (91, 181, 235, 26))
-
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(113, 181, 224, 34) if dark else QColor(73, 151, 211, 42))
-        for x, y, r in ((22, h - 94, 2), (38, h - 70, 1), (54, h - 112, 2),
-                        (72, h - 82, 1), (91, h - 55, 2), (112, h - 96, 1)):
-            p.drawEllipse(x, y, r * 2, r * 2)
-
-        p.setPen(QColor(137, 171, 204, 155) if dark else QColor(112, 153, 190, 155))
-        font = p.font()
-        font.setPointSize(12)
-        font.setItalic(True)
-        p.setFont(font)
-        p.drawText(20, h - 42, "如水润物")
-        p.drawText(46, h - 18, "向知而行")
-        p.restore()
-        p.end()
-
-
 class _BaseWindow(QMainWindow):
     """原生窗口壳层 + QFluentWidgets 官方 NavigationInterface。"""
 
     def __init__(self):
         super().__init__()
         self._stack = QStackedWidget()
-        self.navigationInterface = _NavigationRail(
+        self.navigationInterface = NavigationInterface(
             self, showMenuButton=False, showReturnButton=False, collapsible=False)
         self.navigationInterface.setObjectName("navRail")
         self.navigationInterface.setExpandWidth(228)
@@ -4746,7 +4409,7 @@ class MainWindow(_BaseWindow):
         self.navigationInterface.addWidget(
             "brand", brand_widget, position=NavigationItemPosition.TOP)
 
-        self.addSubInterface(self.screen_dashboard, FIF.HOME, "仪表盘")
+        self.addSubInterface(self.screen_dashboard, FIF.HOME, "学习概览")
         # 侧栏按设置使用顺序排列：账号 → 浏览器 → 学习方式 →
         # 学习目标/手动学习 → 考试 → 外观。
         self.addSubInterface(self.screen_account, FIF.PEOPLE, "账号登录")
@@ -5481,6 +5144,8 @@ def main():
         _handle_self_update()
         _main()
     except Exception as e:
+        if sys.argv[1:] == ["--check-ui"]:
+            sys.exit(1)
         import traceback
         try:
             from PySide6.QtWidgets import QApplication, QMessageBox
@@ -5502,8 +5167,8 @@ def _main():
     if platform.system() == "Darwin":
         os.environ.pop("QT_FONT_DPI", None)
 
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    app.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     # macOS：显式声明应用身份，否则 Dock 可能把 GUI 进程与启动它的进程
     # 当成两个程序，出现"两个图标（一大一小）"。
     app.setApplicationName("Moisten")
@@ -5553,6 +5218,18 @@ def _main():
         if os.path.exists(icon_path):
             app.setWindowIcon(QIcon(icon_path))
 
+    if sys.argv[1:] == ["--check-ui"]:
+        # Exercise the frozen Qt plugins and resources without loading saved accounts.
+        panel = DashboardScreen()
+        panel.resize(960, 740)
+        panel.show()
+        panel._on_log("Moisten", "green")
+        panel._toggle_log()
+        app.processEvents()
+        if panel.grab().isNull() or "Moisten" not in panel.log_card.view.toPlainText():
+            raise RuntimeError("工作台渲染自检失败")
+        panel.hide()
+        return
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

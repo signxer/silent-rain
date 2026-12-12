@@ -148,7 +148,7 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertEqual(notes, "notes")
         self.assertEqual(
             urls["macOS"],
-            "https://github.com/signxer/silent-rain/releases/download/v9.9.9/"
+            "https://github.com/signxer/Moisten/releases/download/v9.9.9/"
             "Moisten-9.9.9-macOS.pkg")
 
     def test_check_for_update_silent_when_same_version(self):
@@ -790,9 +790,7 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def test_releases_json_skips_zero_size_zip(self):
         text = self._wf()
-        self.assertIn("zip_size > 0", text,
-                      "zip 缺失时不得写入 size=0 的条目")
-        self.assertIn("macOS-zip", text)
+        self.assertIn("packaging/release_manifest.py", text)
 
     def test_zip_built_with_ditto(self):
         text = self._wf()
@@ -840,8 +838,9 @@ class ReleaseScriptHygieneTests(unittest.TestCase):
 
     def test_releases_json_built_by_python(self):
         text = self._wf()
-        self.assertIn("python3 - > /tmp/releases.json", text)
-        self.assertIn("zip_size > 0", text)
+        self.assertIn("python3 packaging/release_manifest.py > /tmp/releases.json", text)
+        self.assertIn('uploaded["digest"]', text)
+        self.assertNotIn("contents/index.html", text)
 
 
 class PkgRelocateTests(unittest.TestCase):
@@ -949,41 +948,38 @@ class MacOSDmgPackagingTests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             return f.read()
 
-    def test_ci_builds_dmg_with_styling(self):
-        text = self._wf()
-        for flag in ("--background", "--window-size", "--icon-size",
-                     "--app-drop-link", "--volicon", "--hide-extension"):
-            self.assertIn(flag, text, f"create-dmg 缺少样式参数 {flag}")
-
-    def test_ci_dmg_has_hdiutil_fallback(self):
-        text = self._wf()
-        self.assertIn("create-dmg 未生成，回落 hdiutil", text)
-        self.assertIn("hdiutil create -volname", text)
+    def test_both_channels_use_verified_layout(self):
+        self.assertIn("dmg_assets/installer.py Moisten.app", self._wf())
+        self.assertIn("uses: ./.github/workflows/build-native.yml", self._wf())
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn("dmg_assets/installer.py dist/Moisten.app",
+                      (root / "native/Engine/package_dmg.sh").read_text(encoding="utf-8"))
 
     def test_dmg_in_artifacts_and_manifest(self):
         text = self._wf()
         self.assertIn("dist/*.dmg", text)
-        self.assertIn("macOS-dmg", text)
+        from pathlib import Path
+        manifest = (Path(__file__).resolve().parents[1] / "packaging/release_manifest.py").read_text()
+        self.assertIn("macOS-dmg", manifest)
+        self.assertIn("native-macOS-dmg", manifest)
 
-    def test_background_asset_correct_size(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "dmg_assets", "dmg_background.png")
-        self.assertTrue(os.path.exists(path), "DMG 背景图缺失")
-        try:
-            from PIL import Image
-        except ImportError:  # pragma: no cover
-            self.skipTest("未安装 Pillow")
-        with Image.open(path) as im:
-            # Finder 按原始像素绘制窗口背景，不缩放。所以 --window-size
-            # 必须与背景图尺寸一致，否则只显示左上角一块、虚线框被裁掉。
-            self.assertEqual(im.size, (1408, 928),
-                             "背景图应为 1408x928，且 window-size 需与之一致")
-
-    def test_window_size_matches_background(self):
-        """窗口尺寸必须等于背景图尺寸 —— 这是背景不错位的关键。"""
-        text = self._wf()
-        self.assertIn("--window-size 1408 928", text)
-        self.assertNotIn("--window-size 640 440", text)
+    def test_finder_geometry_matches_both_representations(self):
+        from dmg_assets.installer import WINDOW, ICON_SIZE, POSITIONS
+        from pathlib import Path
+        import struct
+        root = Path(__file__).resolve().parents[1] / "dmg_assets"
+        width, height = WINDOW[1]
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            png = (root / ("dmg_background" + suffix + ".png")).read_bytes()
+            self.assertEqual(struct.unpack(">II", png[16:24]), (width*scale, height*scale))
+        self.assertLessEqual(width, 800)
+        self.assertLessEqual(height, 540)
+        self.assertEqual(POSITIONS, {"Moisten.app": (170, 215), "Applications": (510, 215)})
+        for x, y in POSITIONS.values():
+            self.assertGreater(y - ICON_SIZE/2, 120)
+            self.assertLess(y + ICON_SIZE/2 + 36, height)
+            self.assertGreater(min(x, width-x), ICON_SIZE/2)
 
     def test_auto_update_still_prefers_zip(self):
         """自动更新不能改成下载 DMG（DMG 无法静默替换）。"""

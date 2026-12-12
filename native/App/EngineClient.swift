@@ -23,6 +23,8 @@ final class EngineClient: ObservableObject {
     private var nextID = 0
     private var pending: [Int: (Result<[String: Any], Error>) -> Void] = [:]
     private var buffer = Data()
+    // A busy engine can fill its input pipe. Keep writes in order off the UI thread.
+    private let writer = DispatchQueue(label: "com.moisten.engine.input")
 
     func start() async throws {
         guard state != .ready else { return }
@@ -90,11 +92,14 @@ final class EngineClient: ObservableObject {
         bytes.append(0x0A)
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = { continuation.resume(with: $0) }
-            do {
-                try pipe.fileHandleForWriting.write(contentsOf: bytes)
-            } catch {
-                pending.removeValue(forKey: id)?(.failure(error))
-                return
+            writer.async { [weak self, bytes] in
+                do {
+                    try pipe.fileHandleForWriting.write(contentsOf: bytes)
+                } catch {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pending.removeValue(forKey: id)?(.failure(error))
+                    }
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
                 self?.pending.removeValue(forKey: id)?(.failure(RPCError(message: "学习引擎响应超时")))
@@ -153,8 +158,16 @@ final class UpdateInstaller: ObservableObject {
 
     private var observation: NSKeyValueObservation?
 
+    nonisolated static func nativeArchive(_ url: String, version: String) -> URL? {
+        guard version.range(of: #"^[0-9]+(?:\.[0-9]+){1,2}$"#, options: .regularExpression) != nil else { return nil }
+        let root = "https://github.com/signxer/Moisten/releases/download/"
+        let file = "Moisten-\(version)-native-macOS.zip"
+        guard ["v", "native-v"].contains(where: { url == root + $0 + version + "/" + file }) else { return nil }
+        return URL(string: url)
+    }
+
     func install(from url: String, expectedVersion: String) {
-        guard let link = URL(string: url), link.scheme == "https", link.host == "github.com",
+        guard let link = Self.nativeArchive(url, version: expectedVersion),
               Bundle.main.bundleIdentifier == "com.moisten.native" else {
             failed = "请从原生 Moisten.app 安装更新"
             return

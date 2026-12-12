@@ -549,6 +549,19 @@ class NativeLearningRunTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_native_update_uses_public_combined_release(self):
+        bridge = engine_bridge.EngineBridge(stdout=io.StringIO())
+        releases = [
+            {"tag_name": "v2.6.0", "assets": [{"name": "Moisten-2.6.0-macOS.zip"}]},
+            {"tag_name": "v2.5.0", "assets": [{"name": "Moisten-2.5.0-native-macOS.zip"}]},
+        ]
+        with patch.object(bridge, "_curl_json", return_value=releases) as fetch:
+            update = bridge._m_native_update("2.4.41")
+        fetch.assert_called_once_with("https://api.github.com/repos/signxer/Moisten/releases?per_page=100")
+        self.assertEqual(update["latest"], "2.5.0")
+        self.assertEqual(update["assets"][0]["url"],
+                         "https://github.com/signxer/Moisten/releases/download/v2.5.0/Moisten-2.5.0-native-macOS.zip")
+
     def test_native_update_ignores_other_channels_and_missing_zip(self):
         bridge = engine_bridge.EngineBridge(stdout=io.StringIO())
         releases = [

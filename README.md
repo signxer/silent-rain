@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/signxer/silent-rain/releases"><img src="https://img.shields.io/github/v/release/signxer/silent-rain?style=flat-square&color=2b83f6" alt="Latest Release"></a>
+  <a href="https://github.com/signxer/Moisten/releases"><img src="https://img.shields.io/github/v/release/signxer/Moisten?style=flat-square&color=2b83f6" alt="Latest Release"></a>
   <a href="https://github.com/signxer/silent-rain/blob/main/LICENSE"><img src="https://img.shields.io/github/license/signxer/silent-rain?style=flat-square&color=18b8b4" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square" alt="Python 3.9+"></a>
   <a href="https://playwright.dev/python/"><img src="https://img.shields.io/badge/browser-Playwright-2ead33?style=flat-square" alt="Playwright"></a>

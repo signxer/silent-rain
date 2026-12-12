@@ -893,7 +893,7 @@ class EngineBridge:
 
     # ── 更新检查 ──────────────────────────────────────────
     RELEASES_JSON_URL = "https://raw.githubusercontent.com/signxer/Moisten/main/releases.json"
-    NATIVE_RELEASES_URL = "https://api.github.com/repos/signxer/silent-rain/releases?per_page=100"
+    NATIVE_RELEASES_URL = "https://api.github.com/repos/signxer/Moisten/releases?per_page=100"
     GH_PROXY_PREFIXES = ("https://v4.gh-proxy.org/", "https://gh-proxy.org/")
 
     @staticmethod
@@ -951,17 +951,17 @@ class EngineBridge:
             raise RuntimeError("无法检查原生版更新，请稍后重试")
         candidates = []
         for release in releases:
-            if release.get("draft") or release.get("prerelease"):
+            if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
                 continue
-            tag = release.get("tag_name", "")
-            match = re.fullmatch(r"native-v(\d+(?:\.\d+)+)", tag)
+            tag = str(release.get("tag_name", ""))
+            match = re.fullmatch(r"(?:native-)?v(\d+(?:\.\d+){1,2})", tag)
             if not match:
                 continue
             version = match.group(1)
             filename = f"Moisten-{version}-native-macOS.zip"
-            for asset in release.get("assets", []):
-                if asset.get("name") == filename:
-                    url = f"https://github.com/signxer/silent-rain/releases/download/{tag}/{filename}"
+            for asset in release.get("assets") or []:
+                if isinstance(asset, dict) and asset.get("name") == filename and asset.get("size", 1):
+                    url = f"https://github.com/signxer/Moisten/releases/download/{tag}/{filename}"
                     candidates.append((version, release.get("body") or "", url))
                     break
         if not candidates:

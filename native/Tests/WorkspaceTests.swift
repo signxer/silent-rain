@@ -2,6 +2,16 @@ import XCTest
 @testable import MoistenNative
 
 final class WorkspaceTests: XCTestCase {
+    func testNativeDownloadsStayOnTheSelectedRelease() {
+        let url = "https://github.com/signxer/Moisten/releases/download/v2.5.0/Moisten-2.5.0-native-macOS.zip"
+        XCTAssertEqual(UpdateInstaller.nativeArchive(url, version: "2.5.0")?.absoluteString, url)
+        XCTAssertNil(UpdateInstaller.nativeArchive(url, version: "2.5.1"))
+        for wrong in [url + "?redirect", url.replacingOccurrences(of: "native-", with: ""),
+                      url.replacingOccurrences(of: "signxer", with: "other")] {
+            XCTAssertNil(UpdateInstaller.nativeArchive(wrong, version: "2.5.0"))
+        }
+    }
+
     func testSavedLegacyGoalAndNewSettings() {
         var settings = WorkspaceConfiguration(fields: ["study_goal": 8.5, "goal_type": "central"])
         XCTAssertEqual(settings.goal(.central).value, 8.5)
