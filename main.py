@@ -1414,7 +1414,7 @@ class AutoLearner:
                 self.playwright.chromium.launch(**launch_opts), "启动浏览器", _log)
         except Exception as e:
             if use_system_chrome:
-                console.print("系统Chrome启动失败，改用内置Chromium", style="yellow")
+                _log("系统 Chrome 启动失败，改用内置 Chromium", "yellow")
                 try:
                     self.browser = await self._browser_step(
                         self.playwright.chromium.launch(**chromium_opts), "启动内置 Chromium", _log)

@@ -2,6 +2,28 @@ import XCTest
 @testable import MoistenNative
 
 final class WorkspaceTests: XCTestCase {
+    func testParticleMorphRetargetsWithoutJumping() {
+        let start = Date()
+        let first = FluxMorph(target: .key, start: start, source: [.book: 1])
+        let change = start.addingTimeInterval(FluxMorph.duration * 0.5)
+        let midpoint = first.weights(at: change)
+        XCTAssertEqual(midpoint[.book] ?? 0, 0.5, accuracy: 0.0001)
+        let next = FluxMorph(target: .scan, start: change, source: midpoint)
+        XCTAssertEqual(next.weights(at: change)[.key], midpoint[.key])
+        XCTAssertEqual(next.weights(at: change)[.book], midpoint[.book])
+        XCTAssertEqual(next.weights(at: change.addingTimeInterval(0.1)).values.reduce(0, +), 1, accuracy: 0.0001)
+        XCTAssertEqual(next.weights(at: change.addingTimeInterval(1)), [.scan: 1])
+    }
+
+    func testPatternsFitEvenTheCompactParticleGrid() {
+        for shape in FluxSymbol.allCases where shape != .book {
+            let points = shape.points
+            XCTAssertGreaterThan(points.count, 300)
+            XCTAssertLessThanOrEqual(points.count, 2 * 39 * 53)
+            XCTAssertTrue(points.allSatisfy { abs($0.x) <= 135 && abs($0.y) <= 110 })
+        }
+    }
+
     func testSavedPasswordWaitsForLoginChoice() {
         let saved = ["username": "demo", "has_password": true] as [String: Any]
         XCTAssertTrue(AccountSettings(saved).needsLoginChoice)
@@ -27,8 +49,12 @@ final class WorkspaceTests: XCTestCase {
         model.receive("engine.finished", ["status": "stopped"])
         XCTAssertEqual(model.taskStage, .study)
         XCTAssertEqual(model.status, .stopped)
+        XCTAssertEqual(model.fluxSymbol, .pause)
+        model.receive("engine.finished", ["status": "incomplete"])
+        XCTAssertEqual(model.fluxSymbol, .warning)
         model.receive("engine.finished", ["status": "completed"])
         XCTAssertEqual(model.taskStage, .finish)
+        XCTAssertEqual(model.fluxSymbol, .check)
     }
 
     @MainActor

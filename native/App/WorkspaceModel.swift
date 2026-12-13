@@ -317,6 +317,23 @@ final class WorkspaceModel: ObservableObject {
 
     var active: Bool { status == .running || status == .stopping }
     var isLearning: Bool { status == .running && !refreshing }
+    var fluxSymbol: FluxSymbol {
+        switch status {
+        case .failed, .incomplete: return .warning
+        case .stopped, .stopping: return .pause
+        case .completed: return .check
+        case .ready: return taskStage == .finish ? .check : .book
+        case .starting: return .book
+        case .running:
+            if phase == "syncing" || phase == "final_sync" { return .sync }
+            switch taskStage {
+            case .login: return .key
+            case .collect: return .scan
+            case .study, nil: return .book
+            case .finish: return .check
+            }
+        }
+    }
     var activityTitle: String {
         guard status == .running else { return configuration.mode.title }
         if phase == "final_sync" { return "同步结果" }

@@ -3,8 +3,8 @@ import SwiftUI
 /// One procedural surface and two travelling waves. Keep the display clock local
 /// so the workspace and its live log never participate in particle frames.
 struct FluxField: View {
+    let symbol: FluxSymbol
     let running: Bool
-    let completed: Bool
     let reducedMotion: Bool
     let focus: Int?
     let pointer: CGPoint
@@ -13,7 +13,8 @@ struct FluxField: View {
     @State private var visible = true
     @State private var start = Date()
     @State private var pulse = Date.distantPast
-    @State private var finish: Date?
+    @State private var flight: FluxMorph?
+    @State private var resting = true
 
     var body: some View {
         let dark = scheme == .dark
@@ -25,27 +26,32 @@ struct FluxField: View {
             RadialGradient(colors: [Tide.cyan.opacity(0.19), .clear],
                            center: .init(x: 0.86, y: 0.38), startRadius: 0, endRadius: 210)
             TimelineView(.animation(minimumInterval: 1 / 24.0,
-                                    paused: !moving || (!running && finish == nil))) { tick in
-                let time = moving && running ? max(0, tick.date.timeIntervalSince(start)) : 0
-                let burst = moving ? finish.map { tick.date.timeIntervalSince($0) / 1.2 } ?? 0 : 0
+                                    paused: !moving || (!running && resting))) { tick in
+                let time = moving ? max(0, tick.date.timeIntervalSince(start)) : 0
+                let weights = moving ? flight?.weights(at: tick.date) ?? [symbol: 1] : [symbol: 1]
+                let burst = moving && symbol == .check
+                    ? flight.map { max(0, tick.date.timeIntervalSince($0.start) - 0.55) / 0.8 } ?? 0 : 0
                 let energy = moving && running ? exp(-5 * max(0, tick.date.timeIntervalSince(pulse))) : 0
-                let intro = moving && running ? 1 - pow(1 - min(1, time / 0.72), 4) : 1
                 Canvas(rendersAsynchronously: true) { context, size in
                     var frame = ParticleFrame(size: size, dark: dark)
-                    frame.draw(time, pointer: moving ? pointer : .zero, intro: intro,
+                    frame.draw(time, pointer: moving ? pointer : .zero, weights: weights,
                                pulse: energy, burst: burst)
                     frame.paint(in: &context)
                 }
             }
         }
         .onScrollVisibilityChange(threshold: 0.05) { visible = $0 }
-        .onChange(of: running) { if running { start = .now } }
         .onChange(of: focus) { if focus != nil { pulse = .now } }
-        .task(id: completed) {
-            guard completed, !reducedMotion else { finish = nil; return }
-            finish = .now
-            try? await Task.sleep(for: .milliseconds(1250))
-            if !Task.isCancelled { finish = nil }
+        .onChange(of: symbol) { old, new in
+            let now = Date()
+            let current = flight?.weights(at: now) ?? [old: 1]
+            flight = moving ? FluxMorph(target: new, start: now, source: current) : nil
+            resting = !moving
+        }
+        .task(id: flight?.start) {
+            guard flight != nil else { return }
+            try? await Task.sleep(for: .milliseconds(1400))
+            if !Task.isCancelled { resting = true }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -86,7 +92,8 @@ private struct ParticleFrame {
         }
     }
 
-    mutating func draw(_ time: Double, pointer: CGPoint, intro: Double, pulse: Double, burst: Double) {
+    mutating func draw(_ time: Double, pointer: CGPoint, weights: [FluxSymbol: Double],
+                       pulse: Double, burst: Double) {
         let w = Double(size.width), h = Double(size.height)
         let compact = w < 780
         let cx = w * (compact ? 0.765 : 0.736), cy = h * 0.455
@@ -109,7 +116,14 @@ private struct ParticleFrame {
         let rows = compact ? 52 : 66
         let bookScale = min(w / 920, h / 312)
         let release = sin(min(1, max(0, burst)) * .pi)
-        let scatter = (1 - intro) * 46
+        let count = 2 * (columns + 1) * (rows + 1)
+        let book = weights[.book] ?? 0
+        let patterns = weights.compactMap { shape, weight -> (FluxSymbol, [CGPoint], Double, Double, Double)? in
+            guard shape != .book, weight > 0 else { return nil }
+            let angle = shape == .sync ? time * 1.4 : 0.035 * sin(time * 1.4)
+            return (shape, shape.points, weight, 0.92 * cos(angle), 0.92 * sin(angle))
+        }
+        let spread = max(0, 1 - weights.values.reduce(0) { $0 + $1 * $1 })
         for side in [-1.0, 1.0] {
             let left = side < 0
             let tint = left ? 0 : 3
@@ -118,7 +132,6 @@ private struct ParticleFrame {
             for i in 0...columns {
                 let u = Double(i) / Double(columns)
                 let rest = 1 - u
-                let open = min(1, max(0, intro * 1.35 - u * 0.35))
                 let arch = sin(u * .pi)
                 let top = -53 - 53 * (1 - rest * rest * rest) - 5 * u
                 let bottom = 109 - (left ? 43 : 37) * (1 - rest * rest * rest) - 5 * u
@@ -135,12 +148,8 @@ private struct ParticleFrame {
                     let distance = seam + (width * u - rounding + curl) * depth
                     let pageY = top + (bottom - top) * v - lift * (1 - 0.4 * v)
                     let fold = 11 * arch * sin(phase - u * 4 + v * 1.4)
-                    var px = spine + 6 * sin(v * .pi) * bookScale + side * distance * bookScale * (0.63 + 0.37 * open)
+                    var px = spine + 6 * sin(v * .pi) * bookScale + side * distance * bookScale
                     var py = cy + bookScale * (pageY + fold + 2.5 * sin(time * 0.9))
-                    if scatter > 0 {
-                        px += scatter * sin(Double(i * 54 + j * 17))
-                        py += scatter * sin(Double(i * 34 + j * 81))
-                    }
                     // Density falls away at every boundary. The page has no drawn contour.
                     let drift = max(0, 1 - min(u * 15, (1 - u) * 5, v * 9, (1 - v) * 9))
                     let seed = Double(i * 271 + j * 79) * side
@@ -151,10 +160,38 @@ private struct ParticleFrame {
                     let scan = pow(max(0, cos(sweep + v * 0.98)), 14)
                     let light = 0.54 * (1 - v) + 0.28 * u + 0.22 * sin(5 * u - v * 2 + phase)
                     let highlight = scan * 0.48 + release * 0.35
-                    let tone = tint + min(2, max(0, Int((light + highlight) * 2.1)))
-                    let alpha = min(1, 0.62 + light * 0.32 + highlight) * open * (1 - drift * 0.83)
+                    var tone = tint + min(2, max(0, Int((light + highlight) * 2.1)))
+                    var alpha = min(1, 0.62 + light * 0.32 + highlight) * (1 - drift * 0.83) * book
                     let pointSize = 1.38 + 0.39 * light + 0.48 * scan + 0.16 * noise
-                    let d = pointSize * (compact ? 1.28 : 1) * bookScale
+                    var diameter = pointSize * book
+                    if !patterns.isEmpty {
+                        let id = (left ? columns - i : columns + 1 + i) * (rows + 1) + j
+                        var x = (px - cx) * book
+                        var y = (py - cy) * book
+                        for (shape, points, weight, cosine, sine) in patterns {
+                            let index = id * points.count / count
+                            let p = points[index]
+                            let dx = p.x * cosine - p.y * sine
+                            let dy = p.y * cosine + p.x * sine - 9
+                            let sweep = shape == .scan ? p.y - 88 * sin(time * 2.1) : p.x - 118 * sin(time * 1.5)
+                            let glow = max(0, 1 - abs(sweep) / 24)
+                            let lift = 3 * sin(time * 1.6 + p.x * 0.01)
+                            x += weight * bookScale * (dx + pointer.x * 4)
+                            y += weight * bookScale * (dy + lift + pointer.y * 4)
+                            // Several moving particles converge on each grid cell.
+                            // Resolve to one sharp pixel at rest instead of stacking light.
+                            let unique = id == 0 || (id - 1) * points.count / count != index
+                            alpha += weight * (unique ? 0.8 + glow * 0.2 + noise * 0.12 : 0)
+                            diameter += weight * (1.43 + glow * 0.55 + noise * 0.15)
+                            if weight >= 0.5 {
+                                tone = tint + (glow > 0.55 ? 2 : (noise + p.y / 85 > 0 ? 1 : 0))
+                            }
+                        }
+                        px = cx + x + spread * bookScale * 29 * sin(seed + time)
+                        py = cy + y + spread * bookScale * 43 * cos(seed * 1.3 + time)
+                        alpha += spread * 0.38
+                    }
+                    let d = diameter * (compact ? 1.28 : 1) * bookScale
                     dot(px, py, d, tone, alpha)
                     if burst > 0 && burst < 1 && (i * 11 + j * 7).isMultiple(of: 17) {
                         let step = burst * (36 + 24 * sin(Double(i + j * 3))) * bookScale

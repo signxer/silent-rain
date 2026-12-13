@@ -106,7 +106,7 @@ struct DashboardView: View {
                 .padding(.bottom, 44)
         }
         .background {
-            FluxField(running: moving, completed: model.status == .completed, reducedMotion: reducedMotion,
+            FluxField(symbol: model.fluxSymbol, running: moving, reducedMotion: reducedMotion,
                       focus: focused?.id, pointer: pointer)
                 .overlay(alignment: .bottom) {
                     LinearGradient(colors: [.clear, Tide.fog.opacity(0.9), Tide.fog],
