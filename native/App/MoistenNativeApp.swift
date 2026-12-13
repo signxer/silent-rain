@@ -69,16 +69,52 @@ struct MoistenNativeApp: App {
 @MainActor
 final class MoistenAppDelegate: NSObject, NSApplicationDelegate {
     weak var engine: EngineClient?
+    private var shutdown: EngineShutdown?
+    private var timer: Timer?
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: "强制退出润物", action: #selector(forceQuit), keyEquivalent: "")
+        item.target = self
+        item.toolTip = "立即退出，尚未保存的学习进度可能丢失"
+        return menu
+    }
+
+    @objc private func forceQuit() {
+        if let shutdown {
+            shutdown.force()
+            finishQuit()
+        } else {
+            engine?.forceShutdown()
+            NSApp.terminate(nil)
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let engine, engine.state != .stopped else { return .terminateNow }
-        Task {
-            await engine.shutdown()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
+        if shutdown != nil { return .terminateLater }
+        guard let child = engine?.beginShutdown() else { return .terminateNow }
+        shutdown = EngineShutdown(child)
+        // AppKit waits in a nested run loop for our reply. Poll in that mode
+        // too, even when the main dispatch queue cannot service another task.
+        let timer = Timer(timeInterval: 0.1, target: self, selector: #selector(checkShutdown),
+                          userInfo: nil, repeats: true)
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
         return .terminateLater
+    }
+
+    @objc private func checkShutdown() {
+        if shutdown?.finished() == true { finishQuit() }
+    }
+
+    private func finishQuit() {
+        timer?.invalidate()
+        timer = nil
+        shutdown = nil
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 }
 

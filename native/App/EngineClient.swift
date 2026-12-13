@@ -2,6 +2,38 @@ import AppKit
 import CryptoKit
 import Foundation
 
+/// Bound the wait for this app's own child, including engines that ignore SIGTERM.
+@MainActor
+final class EngineShutdown {
+    private let child: Process
+    private let start: ContinuousClock.Instant
+    private var sentTerminate = false
+
+    init(_ child: Process, start: ContinuousClock.Instant = .now) {
+        self.child = child
+        self.start = start
+    }
+
+    func finished(at now: ContinuousClock.Instant = .now) -> Bool {
+        guard child.isRunning else { return true }
+        let elapsed = start.duration(to: now)
+        if elapsed >= .seconds(11) {
+            force()
+            return true
+        }
+        if !sentTerminate && elapsed >= .seconds(10) {
+            sentTerminate = true
+            child.terminate()
+        }
+        return false
+    }
+
+    func force() {
+        let pid = child.processIdentifier
+        if pid > 0 && child.isRunning { Darwin.kill(pid, SIGKILL) }
+    }
+}
+
 @MainActor
 final class EngineClient: ObservableObject {
     struct RPCError: LocalizedError {
@@ -74,6 +106,7 @@ final class EngineClient: ObservableObject {
             process = child
             pipes = (input, output, error)
             let response = try await request("engine.version", timeout: 15)
+            guard state == .starting else { return }
             version = response["version"] as? String ?? "—"
             state = .ready
         } catch {
@@ -85,7 +118,7 @@ final class EngineClient: ObservableObject {
 
     func request(_ method: String, _ params: [String: Any] = [:],
                  timeout: TimeInterval = 15) async throws -> [String: Any] {
-        guard let pipe = pipes?.input else { throw RPCError(message: "学习引擎未连接") }
+        guard state != .stopped, let pipe = pipes?.input else { throw RPCError(message: "学习引擎未连接") }
         nextID += 1
         let id = nextID
         let request: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
@@ -108,15 +141,26 @@ final class EngineClient: ObservableObject {
         }
     }
 
-    func shutdown() async {
-        guard let child = process else { return }
+    // AppKit may already be running its termination loop. Neither the shutdown
+    // request nor closing stdin should wait for a reply on the main queue.
+    func beginShutdown() -> Process? {
+        guard let child = process, child.isRunning else { return nil }
+        guard state != .stopped else { return child }
         state = .stopped
-        _ = try? await request("engine.shutdown", timeout: 3)
-        try? pipes?.input.fileHandleForWriting.close()
-        for _ in 0..<1100 where child.isRunning {
-            try? await Task.sleep(for: .milliseconds(100))
+        if let input = pipes?.input.fileHandleForWriting {
+            writer.async {
+                let line = #"{"jsonrpc":"2.0","id":0,"method":"engine.shutdown"}"# + "\n"
+                try? input.write(contentsOf: Data(line.utf8))
+                try? input.close()
+            }
         }
-        if child.isRunning { child.terminate() }
+        return child
+    }
+
+    func forceShutdown() {
+        state = .stopped
+        if let process { EngineShutdown(process).force() }
+        process = nil
     }
 
     private func didExit() {
@@ -211,10 +255,20 @@ final class UpdateInstaller: ObservableObject {
                 }.value
                 progress = 1
                 status = "安装完成，正在重新启动…"
-                NSApplication.shared.terminate(nil)
+                Self.scheduleTermination()
             } catch {
                 fail(error.localizedDescription)
             }
+        }
+    }
+
+    // Leave the updater task before AppKit enters its nested termination loop.
+    // A dispatch back to the main queue would still occupy the same executor.
+    static func scheduleTermination(_ terminate: @escaping @MainActor @Sendable () -> Void = {
+        NSApplication.shared.terminate(nil)
+    }) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { terminate() }
         }
     }
 

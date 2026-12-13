@@ -2,6 +2,17 @@ import XCTest
 @testable import MoistenNative
 
 final class UpdateTests: XCTestCase {
+    @MainActor
+    func testTerminationLeavesUpdaterTaskBeforeEnteringAppKit() async {
+        let callback = expectation(description: "termination on the main run loop")
+        UpdateInstaller.scheduleTermination {
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(withUnsafeCurrentTask { $0 != nil }, "Still in a Swift task")
+            callback.fulfill()
+        }
+        await fulfillment(of: [callback], timeout: 3)
+    }
+
     func testDigestAndLength() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
