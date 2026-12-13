@@ -118,7 +118,7 @@ private struct ParticleFrame {
         let release = sin(min(1, max(0, burst)) * .pi)
         let count = 2 * (columns + 1) * (rows + 1)
         let book = weights[.book] ?? 0
-        let patterns = weights.compactMap { shape, weight -> (FluxSymbol, [CGPoint], Double, Double, Double)? in
+        let patterns = weights.compactMap { shape, weight -> (FluxSymbol, [FluxPoint], Double, Double, Double)? in
             guard shape != .book, weight > 0 else { return nil }
             let angle = shape == .sync ? time * 1.4 : 0.035 * sin(time * 1.4)
             return (shape, shape.points, weight, 0.92 * cos(angle), 0.92 * sin(angle))
@@ -171,8 +171,9 @@ private struct ParticleFrame {
                         for (shape, points, weight, cosine, sine) in patterns {
                             let index = id * points.count / count
                             let p = points[index]
-                            let dx = p.x * cosine - p.y * sine
-                            let dy = p.y * cosine + p.x * sine - 9
+                            let halo = p.fringe * (9 + 8 * sin(p.seed * 34.7))
+                            let dx = p.x * cosine - p.y * sine + halo * sin(p.seed + time * 0.7)
+                            let dy = p.y * cosine + p.x * sine - 9 + halo * cos(p.seed * 2.15 - time * 0.52)
                             let sweep = shape == .scan ? p.y - 88 * sin(time * 2.1) : p.x - 118 * sin(time * 1.5)
                             let glow = max(0, 1 - abs(sweep) / 24)
                             let lift = 3 * sin(time * 1.6 + p.x * 0.01)
@@ -181,7 +182,8 @@ private struct ParticleFrame {
                             // Several moving particles converge on each grid cell.
                             // Resolve to one sharp pixel at rest instead of stacking light.
                             let unique = id == 0 || (id - 1) * points.count / count != index
-                            alpha += weight * (unique ? 0.8 + glow * 0.2 + noise * 0.12 : 0)
+                            let opacity = (0.91 + glow * 0.2 + noise * 0.12) * (1 - p.fringe * 0.7)
+                            alpha += weight * (unique ? opacity : 0)
                             diameter += weight * (1.43 + glow * 0.55 + noise * 0.15)
                             if weight >= 0.5 {
                                 tone = tint + (glow > 0.55 ? 2 : (noise + p.y / 85 > 0 ? 1 : 0))

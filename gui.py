@@ -14,6 +14,12 @@ import threading
 import math
 from datetime import datetime
 
+# Keep the frozen GUI self-test isolated from actual accounts and settings.
+if __name__ == "__main__" and sys.argv[1:] == ["--check-ui"]:
+    import tempfile
+    _check_data = tempfile.TemporaryDirectory()
+    os.environ["MOISTEN_DATA_DIR"] = _check_data.name
+
 from PySide6.QtCore import (
     Qt, QThread, Signal, QSize, QPoint, QTimer, QEventLoop, QEvent,
     QPropertyAnimation, QPauseAnimation, QParallelAnimationGroup, QSequentialAnimationGroup,
@@ -46,7 +52,7 @@ from qfluentwidgets import (
     NavigationInterface, NavigationItemPosition, NavigationWidget,
 )
 
-from flux_qt import ParticleCard
+from flux_qt import ParticleCard, TaskProgressRail
 from log_dock import LogDock
 from windows_update import download_package, stage_update, schedule_update
 from ui_theme import (
@@ -64,7 +70,7 @@ from main import (
 
 
 from learning_workflow import (
-    merge_config, parse_manual_urls, read_config, resolve_required_goal, run_learning,
+    merge_config, parse_manual_urls, read_config, resolve_required_goal, run_learning, sync_hours,
 )
 
 
@@ -155,7 +161,8 @@ class AsyncThread(QThread):
     progress_signal = Signal(dict)
     hours_signal = Signal(dict)
     identity_signal = Signal(str)
-    done_signal = Signal(int, int)
+    stage_signal = Signal(str)
+    done_signal = Signal(int, int, str)
     tag_request_signal = Signal(dict)
     tag_confirm_signal = Signal(list, dict)  # (saved_tags, tags_by_category)
     page_confirm_signal = Signal(int)  # last_page
@@ -1429,31 +1436,9 @@ class LoginScreen(QWidget):
         self._build_ui()
 
     def _load_creds(self):
-        path = USER_CREDENTIALS_PATH
-        self._creds = {}
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    self._creds = json.load(f)
-                # 密码：优先系统钥匙串，回退旧 XOR 字段
-                username = self._creds.get("username", "")
-                if username:
-                    try:
-                        from main import AutoLearner
-                        kp = AutoLearner._load_password(username)
-                        if kp:
-                            self._creds["password"] = kp
-                            return
-                    except:
-                        pass
-                if self._creds.get("password"):
-                    try:
-                        from main import AutoLearner
-                        self._creds["password"] = AutoLearner._xor_decrypt(self._creds["password"])
-                    except:
-                        pass  # 兼容旧的明文密码
-            except:
-                pass
+        data = read_config(USER_CREDENTIALS_PATH)
+        self._saved_user = data.get("username", "")
+        self._has_password = bool(data.get("password") or data.get("keychain"))
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -1479,13 +1464,13 @@ class LoginScreen(QWidget):
         a_layout.setContentsMargins(0, 8, 0, 8)
 
         self.input_user = LineEdit()
-        self.input_user.setText(self._creds.get("username", ""))
+        self.input_user.setText(self._saved_user)
         self.input_user.setPlaceholderText("请输入账号")
         a_layout.addRow("账号", self.input_user)
 
         self.input_pass = LineEdit()
-        self.input_pass.setText(self._creds.get("password", ""))
-        self.input_pass.setPlaceholderText("请输入密码")
+        self.input_user.textChanged.connect(self._password_hint)
+        self._password_hint()
         self.input_pass.setEchoMode(LineEdit.Password)
         a_layout.addRow("密码", self.input_pass)
 
@@ -1502,7 +1487,11 @@ class LoginScreen(QWidget):
 
         self.radio_auto = RadioButton("自动登录")
         self.radio_manual = RadioButton("手动登录")
-        self.radio_auto.setChecked(True)
+        auto = bool(read_config(CONFIG_PATH).get("auto_login", True))
+        self.radio_auto.setChecked(auto)
+        self.radio_manual.setChecked(not auto)
+        self.input_pass.setEnabled(auto)
+        self.radio_auto.toggled.connect(self.input_pass.setEnabled)
         m_layout.addWidget(self.radio_auto)
         m_layout.addWidget(self.radio_manual)
         m_layout.addStretch()
@@ -1529,6 +1518,21 @@ class LoginScreen(QWidget):
 
         self.input_pass.returnPressed.connect(self._on_login)
 
+    def _password_hint(self):
+        stored = self._has_password and self.input_user.text().strip() == self._saved_user
+        self.input_pass.setPlaceholderText("已保存，留空保留原密码" if stored else "请输入密码")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 首次设置向导和侧栏共用账号，但两个表单在首次保存前就已创建。
+        if self.sidebar_mode and self.window().cfg_username != self._saved_user:
+            self._load_creds()
+            self.input_user.setText(self._saved_user)
+            self.input_pass.clear()
+            self.radio_auto.setChecked(self.window().cfg_auto_login)
+            self.radio_manual.setChecked(not self.window().cfg_auto_login)
+            self._password_hint()
+
     def _on_login(self):
         username = self.input_user.text().strip()
         password = self.input_pass.text()
@@ -1537,13 +1541,16 @@ class LoginScreen(QWidget):
         if not username:
             InfoBar.warning("提示", "请输入账号", parent=self, position=InfoBarPosition.TOP)
             return
-        if auto and not password:
+        if not auto:
+            password = ""
+        keep = username == self._saved_user and self._has_password and not password
+        if auto and not password and not keep:
             InfoBar.warning("提示", "自动登录需要输入密码", parent=self, position=InfoBarPosition.TOP)
             self.input_pass.setFocus()
             return
 
         try:
-            if not AutoLearner().save_user_credentials(username, password):
+            if not keep and not AutoLearner().save_user_credentials(username, password):
                 raise OSError("未能保存账号")
             merge_config(CONFIG_PATH, {"auto_login": auto})
         except OSError as exc:
@@ -1551,9 +1558,13 @@ class LoginScreen(QWidget):
             return
 
         win = self.window()
+        if not (auto and keep and win.cfg_username == username):
+            win.cfg_password = password
         win.cfg_username = username
         win.show_identity(username)
-        win.cfg_password = password
+        self.input_pass.clear()
+        self._load_creds()
+        self._password_hint()
         win.cfg_auto_login = auto
         self.lbl_status.setText("账号已保存，正在重新启动学习…" if self.sidebar_mode else "账号已保存，正在进入学习设置…")
         if self.sidebar_mode:
@@ -2324,6 +2335,7 @@ class DashboardScreen(QWidget):
         else:
             self._wave_timer.stop()
             self._worker_cycle_timer.stop()
+            self.current_card.set_symbol(self.current_card.symbol, animate=False)
         self.update()
 
     def _advance_wave(self):
@@ -2333,10 +2345,11 @@ class DashboardScreen(QWidget):
         if not self.window().isMinimized() and self.window().isActiveWindow():
             self._wave_time += self._wave_timer.interval() / 1000
             self.current_card.set_phase(self._wave_time)
+            self.stage_rail.update()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.current_card.setFixedHeight(max(205, min(295, int(self.height() * 0.32))))
+        self.current_card.setFixedHeight(max(238, min(315, int(self.height() * 0.36))))
         self._layout_logs()
 
     def _layout_logs(self):
@@ -2363,14 +2376,19 @@ class DashboardScreen(QWidget):
         header.addStretch()
         self.lbl_updated = text_label("尚未同步", "cardMeta")
         header.addWidget(self.lbl_updated)
+        self.btn_sync = PushButton(FIF.SYNC, "同步学时")
+        self.btn_sync.clicked.connect(lambda: self.start_learning(refresh=True))
+        header.addWidget(self.btn_sync)
         self.btn_log_open = PushButton(FIF.DOCUMENT, "运行日志")
         self.btn_log_open.clicked.connect(self._toggle_log)
         header.addWidget(self.btn_log_open)
         layout.addLayout(header)
 
         self.current_card = ParticleCard(self)
-        hero_layout = QHBoxLayout(self.current_card)
-        hero_layout.setContentsMargins(28, 13, 24, 13)
+        card_layout = QVBoxLayout(self.current_card)
+        card_layout.setContentsMargins(28, 12, 24, 9)
+        card_layout.setSpacing(6)
+        hero_layout = QHBoxLayout()
         hero_left = QVBoxLayout()
         hero_left.setAlignment(Qt.AlignVCenter)
         hero_left.setSpacing(12)
@@ -2430,6 +2448,9 @@ class DashboardScreen(QWidget):
         hero_left.addLayout(actions)
         hero_layout.addLayout(hero_left, 5)
         hero_layout.addStretch(6)
+        card_layout.addLayout(hero_layout, 1)
+        self.stage_rail = TaskProgressRail(self.current_card)
+        card_layout.addWidget(self.stage_rail)
         layout.addWidget(self.current_card)
 
         self._metrics = SurfaceCard(self)
@@ -2572,6 +2593,7 @@ class DashboardScreen(QWidget):
         dlg.yesButton.setText("停止")
         if dlg.exec():
             self.lbl_session_state.setText("停止中")
+            self.stage_rail.set_stage("stopping")
             self.btn_stop.setEnabled(False)
             self._stop_current_learning()
 
@@ -2602,12 +2624,68 @@ class DashboardScreen(QWidget):
         if worker:
             worker.request_stop()
 
-    def start_learning(self):
+    def prepare_saved_session(self):
+        self.btn_restart.setText("开始学习")
+        self.btn_restart.show()
+        self.btn_stop.hide()
+        self.lbl_session_state.setText("等待开始")
+        self.lbl_current_hint.setText("开始时可使用已存密码，或在浏览器中手动登录。"
+                                      if self.window().cfg_auto_login else "开始后，请在浏览器中完成登录。")
+        self.current_progress.hide()
+        self.course_percent.hide()
+        self._init_table(self.window().cfg_workers)
+        self._set_goal_info(self.window())
+        cached = read_config(CONFIG_PATH)
+        values = {name: cached["_last_" + name + "_hours"] for name in ("central", "online")
+                  if "_last_" + name + "_hours" in cached}
+        if values:
+            self._on_hours({**values, "cached": True})
+
+    def _choose_login(self, win):
+        if not win.cfg_auto_login or win.cfg_password:
+            return win.cfg_auto_login
+        dlg = QDialog(self)
+        dlg.setWindowTitle("选择登录方式")
+        style_moisten_dialog(dlg)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(16)
+        layout.addWidget(SubtitleLabel("选择登录方式"))
+        layout.addWidget(BodyLabel("使用已存密码时，润物会读取此账号保存的学习平台密码。"))
+        layout.addWidget(BodyLabel("本次手动登录会打开浏览器，不读取密码，也不改变登录设置。"))
+        buttons = QHBoxLayout()
+        cancel = PushButton("取消")
+        manual = PushButton("本次手动登录")
+        saved = PrimaryPushButton("使用已存密码")
+        cancel.clicked.connect(dlg.reject)
+        manual.clicked.connect(lambda: dlg.done(2))
+        saved.clicked.connect(dlg.accept)
+        buttons.addWidget(cancel)
+        buttons.addStretch()
+        buttons.addWidget(manual)
+        buttons.addWidget(saved)
+        layout.addLayout(buttons)
+        choice = dlg.exec()
+        if choice == 2:
+            return False
+        if not choice:
+            return None
+        creds = AutoLearner().load_user_credentials() or {}
+        if creds.get("username") != win.cfg_username or not creds.get("password"):
+            InfoBar.warning("未读取到密码", "请在账号与登录中重新保存，或选择手动登录。",
+                            parent=self, position=InfoBarPosition.TOP)
+            return None
+        win.cfg_password = creds["password"]
+        return True
+
+    def start_learning(self, *, refresh=False):
         # 设置页可能在学习过程中保存配置。停止旧任务必须异步等待，不能在
         # Qt 主线程里 wait()，否则整个窗口会冻结到浏览器清理完成。
         self._stop_worker_rotation()
         old_worker = getattr(self, "_worker", None)
         if old_worker and old_worker.isRunning():
+            if refresh:
+                return
             if getattr(self, "_restart_pending", False):
                 return
             self._restart_pending = True
@@ -2626,6 +2704,12 @@ class DashboardScreen(QWidget):
             self._restart_timer.start()
             return
 
+        auto_login = self._choose_login(self.window())
+        if auto_login is None:
+            return
+        self.stage_rail.sync_only = refresh
+        self.stage_rail.set_stage("browser")
+        self.btn_sync.setEnabled(False)
         for animation in self._progress_animations.values():
             try:
                 animation.stop()
@@ -2660,7 +2744,7 @@ class DashboardScreen(QWidget):
         self.lbl_current_task.setElidedText("正在准备学习任务…")
         self.current_progress.setVisible(True)
         self.course_percent.show()
-        self.lbl_current_hint.setText("正在启动浏览器并读取课程列表")
+        self.lbl_current_hint.setText("正在启动浏览器")
         self.btn_restart.hide()
         self.btn_stop.show()
         self.btn_stop.setEnabled(True)
@@ -2684,6 +2768,8 @@ class DashboardScreen(QWidget):
 
         self._learner = None  # 保存learner引用用于退出时清理
         self._worker = AsyncThread(self._run_learning, self)
+        self._worker.sync_only = refresh
+        self._worker.auto_login = auto_login
         self._worker.win = win  # GUI线程捕获窗口引用，worker不再跨线程调用 window()
         self._worker.log_signal.connect(self._on_log)
         self._worker.progress_signal.connect(self._on_progress)
@@ -2691,6 +2777,7 @@ class DashboardScreen(QWidget):
         self._worker.identity_signal.connect(win.show_identity)
         win.show_identity("")
         self._worker.done_signal.connect(self._on_done)
+        self._worker.stage_signal.connect(self._on_stage)
         self._worker.tag_request_signal.connect(self._on_tag_request)
         self._worker.tag_confirm_signal.connect(self._on_tag_confirm)
         self._worker.page_confirm_signal.connect(self._on_page_confirm)
@@ -2754,7 +2841,9 @@ class DashboardScreen(QWidget):
                     worker.wait(3000)
             except Exception:
                 pass
-            self.lbl_session_state.setText("已完成")
+            self.stage_rail.set_stage("failed")
+            self.btn_sync.setEnabled(True)
+            self.lbl_session_state.setText("需要处理")
             self.lbl_current_hint.setText("旧任务清理超时，请重新开始")
             self.btn_stop.setEnabled(False)
 
@@ -2958,8 +3047,8 @@ class DashboardScreen(QWidget):
         cfg_workers = getattr(win, "cfg_workers", 1)
         cfg_headless = getattr(win, "cfg_headless", False)
         cfg_username = getattr(win, "cfg_username", "")
-        cfg_password = getattr(win, "cfg_password", "")
-        cfg_auto_login = getattr(win, "cfg_auto_login", True)
+        cfg_password = getattr(win, "cfg_password", "") if thread.auto_login else ""
+        cfg_auto_login = thread.auto_login
         cfg_tags = getattr(win, "cfg_tags", [])
 
         log = lambda msg, style="": thread.log_signal.emit(msg, style)
@@ -3030,6 +3119,7 @@ class DashboardScreen(QWidget):
             log("浏览器初始化完成", "green")
 
             log("正在登录...")
+            thread.stage_signal.emit("login" if cfg_auto_login else "manual_login")
             try:
                 await learner.login(
                     page=learner.pages[0],
@@ -3040,7 +3130,7 @@ class DashboardScreen(QWidget):
                 )
             except Exception as e:
                 log(f"登录失败: {e}", "red")
-                thread.done_signal.emit(1, 0)
+                thread.done_signal.emit(0, 1, "failed")
                 return
             # 注意：learner.login() 内部（_do_login）已经打印"登录成功"与
             # "当前用户: xxx"，这里不要再重复打印一遍（曾导致日志出现两次）。
@@ -3058,6 +3148,18 @@ class DashboardScreen(QWidget):
                 )
             })
             config["selected_tags"] = cfg_tags
+            save = lambda patch: merge_config(CONFIG_PATH, patch)
+            if thread.sync_only or config.get("mode") == "manual":
+                thread.stage_signal.emit("syncing")
+                try:
+                    await sync_hours(learner, config, save, hours_cb, log, force=thread.sync_only)
+                except Exception as exc:
+                    if thread.sync_only:
+                        raise
+                    log(f"无法读取本次学时起点：{exc}", "yellow")
+                if thread.sync_only:
+                    thread.done_signal.emit(0, 0, "refreshed")
+                    return
 
             async def ask(kind, payload):
                 loop = asyncio.get_running_loop()
@@ -3084,23 +3186,30 @@ class DashboardScreen(QWidget):
                     setattr(win, f"cfg_{phase}_abs_goal", payload["target"])
                 if kind == "stage":
                     thread.eta_reset_signal.emit()
+                    thread.stage_signal.emit(phase)
 
             result = await run_learning(
                 learner, config, stop=thread._stop_event, ask=ask, event=on_event,
                 progress=progress_cb, hours=hours_cb, log=log,
-                save=lambda patch: merge_config(CONFIG_PATH, patch),
+                save=save,
             )
-            thread.done_signal.emit(result["success"], result["failed"])
+            if config.get("mode") == "manual" and not thread._stop_event.is_set():
+                thread.stage_signal.emit("final_sync")
+                try:
+                    await asyncio.wait_for(sync_hours(learner, config, save, hours_cb, log, force=True), 25)
+                except Exception as exc:
+                    log(f"未能同步任务结束时的学时：{exc}", "yellow")
+            thread.done_signal.emit(result["success"], result["failed"], result["status"])
 
         except Exception as e:
             # 页面/浏览器被关闭时静默处理（用户打开设置页面等场景）
             if "Target page, context or browser has been closed" in str(e):
-                thread.done_signal.emit(0, 0)
+                thread.done_signal.emit(0, 0, "failed")
                 return
             log(f"错误: {e}", "red")
             import traceback
             log(traceback.format_exc(), "red")
-            thread.done_signal.emit(0, 0)
+            thread.done_signal.emit(0, 0, "failed")
         finally:
             # 关键：必须在 worker 自己的事件循环内优雅关闭浏览器并保存会话。
             # GUI 线程跨循环调用 learner.close() 会因 "Event loop is closed" 全部失败，
@@ -3331,7 +3440,36 @@ class DashboardScreen(QWidget):
                 f"{self._manual_goal_text()} · {extra}" if extra else self._manual_goal_text())
         self.lbl_eta.setText("")
 
+    def _on_stage(self, phase):
+        if self.stage_rail.phase == "stopping":
+            return
+        self.stage_rail.set_stage(phase)
+        self.lbl_session_state.setText(self.stage_rail.caption)
+        if phase == "study":
+            return
+        self._stop_worker_rotation()
+        self._worker_display_states.clear()
+        self._hero_worker_id = None
+        title = {
+            "login": "正在登录学习平台", "manual_login": "请在浏览器中完成登录",
+            "syncing": "正在同步学时", "central": "正在采集集中培训课程",
+            "online": "正在采集网络自学课程", "manual": "正在采集学习链接",
+            "final_sync": "正在同步学习结果",
+        }.get(phase, self.stage_rail.caption)
+        self.lbl_current_task.setElidedText(title)
+        self.lbl_current_hint.setText("登录后将自动继续" if phase == "manual_login" else "进度会在这里实时更新")
+        self.current_progress.hide()
+        self.course_percent.hide()
+
     def _on_progress(self, data):
+        if self.stage_rail.phase == "stopping":
+            return
+        course = str(data.get("course") or "").strip()
+        if self.stage_rail.phase in ("manual", "central", "online") and (
+                course not in ("", "-", "—") or data.get("manual_done") or data.get("manual_status") == "正在考试"):
+            self._on_stage("study")
+            self.current_progress.show()
+            self.course_percent.show()
         # 手动模式的总体进度载荷没有 wid，先处理掉，别当成某个 worker 的行进度
         if "manual_total" in data:
             self._apply_manual_progress(data)
@@ -3580,6 +3718,17 @@ class DashboardScreen(QWidget):
         self._eta_timer.stop()
         self.lbl_eta.setText("")
 
+    def _wait_for_choice(self, dlg):
+        rail = self.stage_rail
+        previous = rail.waiting
+        rail.waiting = True
+        rail.update()
+        try:
+            return dlg.exec()
+        finally:
+            rail.waiting = previous
+            rail.update()
+
     def _run_exam_choice_dialog(self, *, title, headline, info_text, hint_text,
                                 retry_text, skip_text, timeout, skip_icon) -> bool:
         """考试类询问弹窗（倒计时结束未操作 = 不重考/跳过）。返回 True 表示重考/再考。"""
@@ -3637,7 +3786,7 @@ class DashboardScreen(QWidget):
         btn_retry.clicked.connect(timer.stop)
         btn_skip.clicked.connect(timer.stop)
 
-        choice = dlg.exec()
+        choice = self._wait_for_choice(dlg)
         return bool(choice == 1)
 
     def _begin_exam_prompt(self):
@@ -3778,26 +3927,36 @@ class DashboardScreen(QWidget):
                 except Exception:
                     pass
 
-    def _on_done(self, success, failed):
+    def _on_done(self, success, failed, status="completed"):
         self._stop_worker_rotation()
         self._eta_timer.stop()
         self._runtime_timer.stop()
         self.btn_stop.hide()
+        self.btn_restart.setText("开始学习" if status == "refreshed" else "继续学习")
         self.btn_restart.show()
-        self.lbl_session_state.setText("已完成" if not failed else "已完成 · 有失败")
-        self.lbl_current_task.setElidedText("本次学习已结束")
-        self.current_progress.setVisible(False)
+        self.btn_sync.setEnabled(True)
+        if self.stage_rail.phase == "stopping":
+            status = "stopped"
+        elif status == "completed" and failed:
+            status = "incomplete"
+        self.stage_rail.set_stage(status)
+        detail = f"成功 {success} 门 · 失败 {failed} 门"
+        title, hint = {
+            "refreshed": ("学时已同步", "已读取最新学时"),
+            "goal_reached": ("目标已达成", "无需继续学习"),
+            "stopped": ("学习已停止", "学习进度已保留"),
+            "unconfigured": ("需要设置目标", "请检查学习目标和应训学时"),
+            "incomplete": ("任务未全部完成", detail),
+            "failed": ("任务未能完成", "请检查登录状态、浏览器或网络连接"),
+        }.get(status, ("本次学习已结束", detail))
+        self.lbl_session_state.setText("已同步" if status == "refreshed" else self.stage_rail.caption)
+        self.lbl_current_task.setElidedText(title)
+        self.current_progress.hide()
         self.course_percent.hide()
-        self.lbl_current_hint.setText(f"成功 {success} 门 · 失败 {failed} 门")
-        # 表格标题栏显示汇总
-        if success or failed:
-            self.lbl_progress_summary.setText(f"成功 {success} · 失败 {failed}")
-        else:
-            self.lbl_progress_summary.setText("")
-        if success or failed:
-            InfoBar.success("完成", f"学习流程结束，成功 {success} 门，失败 {failed} 门", parent=self, position=InfoBarPosition.TOP_RIGHT)
-        else:
-            InfoBar.success("完成", "学习流程结束", parent=self, position=InfoBarPosition.TOP_RIGHT)
+        self.lbl_current_hint.setText(hint)
+        self.lbl_progress_summary.setText(detail if success or failed else "")
+        if status in ("goal_reached", "completed"):
+            InfoBar.success("完成", hint, parent=self, position=InfoBarPosition.TOP_RIGHT)
 
     def _check_update_manual(self):
         """手动检查更新（后台线程，避免阻塞GUI）"""
@@ -3938,7 +4097,7 @@ class DashboardScreen(QWidget):
         btn_skip.clicked.connect(timer.stop)
         btn_ok.clicked.connect(timer.stop)
 
-        result = dlg.exec()
+        result = self._wait_for_choice(dlg)
 
         if result:
             selected = [all_tags[i] for i, cb in enumerate(checkboxes) if cb.isChecked()]
@@ -4032,7 +4191,7 @@ class DashboardScreen(QWidget):
         btn_resel.clicked.connect(timer.stop)
         btn_use.clicked.connect(timer.stop)
 
-        result = dlg.exec()
+        result = self._wait_for_choice(dlg)
 
         win = self.window()
         if result == 2:
@@ -4105,7 +4264,7 @@ class DashboardScreen(QWidget):
         btn_restart.clicked.connect(timer.stop)
         btn_continue.clicked.connect(timer.stop)
 
-        result = dlg.exec()
+        result = self._wait_for_choice(dlg)
 
         self._page_resume = (result == 1)
         self._page_event.set()
@@ -4145,7 +4304,8 @@ class _BaseWindow(QMainWindow):
     def addSubInterface(self, widget, icon, text, **kw):
         self._stack.addWidget(widget)
         route_key = widget.objectName()
-        on_click = (lambda key=route_key: self._on_navigation(key)) \
+        # NavigationTreeWidget.clicked(bool) 的参数表示选中状态，不能覆盖路由。
+        on_click = (lambda checked=False: self._on_navigation(route_key)) \
             if hasattr(self, "_on_navigation") else (lambda: self.switchTo(widget))
         self.navigationInterface.addItem(
             route_key, icon, text,
@@ -4189,24 +4349,53 @@ class MainWindow(_BaseWindow):
             self._start_maximized = False
 
     def switchTo(self, widget):
-        """切换到指定页面，附带轻微淡入（仪表盘除外，避免实时刷新闪烁）"""
-        super().switchTo(widget)
-        if getattr(self, "cfg_reduced_motion", False):
+        previous = self._stack.currentWidget()
+        if previous is widget:
             return
-        try:
-            if isinstance(widget, DashboardScreen):
-                return
-            effect = QGraphicsOpacityEffect(widget)
-            widget.setGraphicsEffect(effect)
-            effect.setOpacity(0.55)
-            anim = QPropertyAnimation(effect, b"opacity", widget)
-            anim.setDuration(160)
-            anim.setStartValue(0.55)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            anim.start(QPropertyAnimation.DeleteWhenStopped)
-        except Exception:
-            pass
+        self._clear_transition()
+        if not self.isVisible() or not previous or not previous.isVisible():
+            super().switchTo(widget)
+            return
+        # Switch the real stack immediately. Only the outgoing snapshot moves,
+        # so rapid clicks and keyboard input always reach the new page.
+        snapshot = previous.grab()
+        super().switchTo(widget)
+        cover = QLabel(self._stack)
+        cover.setAttribute(Qt.WA_TransparentForMouseEvents)
+        cover.setPixmap(snapshot)
+        cover.setGeometry(self._stack.rect())
+        effect = _HeroSlideFadeEffect(cover)
+        cover.setGraphicsEffect(effect)
+        cover.show()
+        cover.raise_()
+        group = QParallelAnimationGroup(cover)
+        self._page_transition = (cover, group)
+        reduced = getattr(self, "cfg_reduced_motion", False)
+        order = ["dashboard", "mode", "goal", "manual", "account", "runtime", "exam", "appearance"]
+        source, target = previous.objectName(), widget.objectName()
+        if not reduced and source in order and target in order:
+            slide = QPropertyAnimation(effect, b"offsetY", group)
+            slide.setDuration(220)
+            slide.setStartValue(0.0)
+            slide.setEndValue(-12.0 if order.index(target) > order.index(source) else 12.0)
+            slide.setEasingCurve(QEasingCurve.OutCubic)
+            group.addAnimation(slide)
+        fade = QPropertyAnimation(effect, b"opacity", group)
+        fade.setDuration(150 if reduced else 220)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.setEasingCurve(QEasingCurve.OutCubic)
+        group.addAnimation(fade)
+        group.finished.connect(self._clear_transition)
+        group.start()
+
+    def _clear_transition(self):
+        if getattr(self, "_page_transition", None):
+            cover, group = self._page_transition
+            self._page_transition = None
+            group.stop()
+            cover.hide()
+            cover.deleteLater()
 
     def closeEvent(self, event):
         """关闭窗口时二次确认并清理资源。
@@ -4354,6 +4543,9 @@ class MainWindow(_BaseWindow):
         # 隐藏启动画面
         self.splashScreen.finish()
 
+        if sys.argv[1:] == ["--check-ui"]:
+            self.return_to_dashboard()
+            return
         # 检查更新（非阻塞，后台线程 + 信号）
         self.update_check_signal.connect(self._on_update_result)
         QTimer.singleShot(2000, self._check_update)
@@ -4369,7 +4561,7 @@ class MainWindow(_BaseWindow):
             self.set_navigation_visible(True)
             self.navigationInterface.setCurrentItem("dashboard")
             self.switchTo(self.screen_dashboard)
-            self.screen_dashboard.start_learning()
+            self.screen_dashboard.prepare_saved_session()
         elif os.path.exists(CONFIG_PATH):
             # 返回用户但未保存账号 → 直接到配置页
             self._screen_index = 1
@@ -4869,22 +5061,7 @@ class MainWindow(_BaseWindow):
                     creds = json.load(f)
                 self.cfg_username = creds.get("username", "")
                 self.show_identity(self.cfg_username)
-                self.cfg_password = creds.get("password", "")
-                # 密码：优先系统钥匙串，回退旧 XOR 字段
-                if self.cfg_username:
-                    try:
-                        from main import AutoLearner
-                        kp = AutoLearner._load_password(self.cfg_username)
-                        if kp:
-                            self.cfg_password = kp
-                    except:
-                        pass
-                if self.cfg_password:
-                    try:
-                        from main import AutoLearner
-                        self.cfg_password = AutoLearner._xor_decrypt(self.cfg_password)
-                    except:
-                        pass
+                self.cfg_password = ""  # Only read after the user chooses saved sign-in.
             return bool(self.cfg_username)
         except:
             return False
@@ -5083,15 +5260,43 @@ def _main():
 
     if sys.argv[1:] == ["--check-ui"]:
         # Exercise the frozen Qt plugins and resources without loading saved accounts.
-        panel = DashboardScreen()
-        panel.resize(960, 740)
-        panel.show()
+        from PySide6.QtTest import QTest
+
+        window = MainWindow()
+        window.showNormal()
+        window.resize(1280, 850)
+        panel = window.screen_dashboard
+        panel.prepare_saved_session()
+        QTest.qWait(350)
+        nav = window.navigationInterface.panel
+        widths = []
+        for mode in ("auto", "manual"):
+            window.cfg_mode = mode
+            widths.append(nav.items["dashboard"].widget.width())
+            for route, expected in (("mode", "mode"), ("runtime", "runtime"), ("exam", "exam"),
+                                    ("appearance", "appearance"), ("learning", "goal" if mode == "auto" else "manual"),
+                                    ("account", "account"), ("dashboard", "dashboard"),
+                                    ("profile", "account"), ("dashboard", "dashboard")):
+                item = nav.items[route].widget
+                QTest.mouseClick(item.itemWidget, Qt.LeftButton)
+                app.processEvents()
+                if window._stack.currentWidget().objectName() != expected:
+                    raise RuntimeError("导航切换失败 " + route)
+            QTest.mouseClick(nav.menuButton, Qt.LeftButton)
+            QTest.qWait(400)
+        if min(widths) > 48 or max(widths) < 100:
+            raise RuntimeError("侧栏未切换宽度")
+        for phase in ("login", "syncing", "central", "study"):
+            panel._on_stage(phase)
+            panel.current_card.set_phase(panel.current_card.time + 0.35)
+            if panel.grab().isNull():
+                raise RuntimeError("粒子阶段渲染失败 " + phase)
         panel._on_log("Moisten", "green")
         panel._toggle_log()
         app.processEvents()
         if panel.grab().isNull() or "Moisten" not in panel.log_card.view.toPlainText():
             raise RuntimeError("工作台渲染自检失败")
-        panel.hide()
+        window.hide()
         return
     window = MainWindow()
     window.show()

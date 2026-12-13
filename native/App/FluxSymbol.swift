@@ -1,18 +1,32 @@
 import Foundation
 
+struct FluxPoint {
+    let x, y, fringe, seed: Double
+}
+
 enum FluxSymbol: CaseIterable {
     case book, key, scan, sync, check, pause, warning
 
     /// Sample each silhouette in column order so neighboring book particles
     /// travel together. This table is shared across windows and display frames.
-    private static let patterns: [Self: [CGPoint]] = {
-        var result: [Self: [CGPoint]] = [:]
+    private static let patterns: [Self: [FluxPoint]] = {
+        var result: [Self: [FluxPoint]] = [:]
         for shape in allCases where shape != .book {
-            var points: [CGPoint] = []
+            var points: [FluxPoint] = []
             for i in -55...55 {
                 for j in -44...44 {
                     let x = Double(i) * 2.5, y = Double(j) * 2.5
-                    if shape.contains(x, y) { points.append(CGPoint(x: x, y: y)) }
+                    guard shape.contains(x, y) else { continue }
+                    // Sample depth once. Feather thin scanner marks as well as wide strokes.
+                    var depth = 0.0
+                    for d in [2.5, 5, 7.5, 10] {
+                        guard shape.contains(x - d, y), shape.contains(x + d, y),
+                              shape.contains(x, y - d), shape.contains(x, y + d) else { break }
+                        depth += 1
+                    }
+                    let seed = Double(i * 271 + j * 79)
+                    let fringe = pow(1 - depth / 4, 2)
+                    points.append(FluxPoint(x: x, y: y, fringe: fringe, seed: seed))
                 }
             }
             result[shape] = points
@@ -20,7 +34,7 @@ enum FluxSymbol: CaseIterable {
         return result
     }()
 
-    var points: [CGPoint] { Self.patterns[self] ?? [] }
+    var points: [FluxPoint] { Self.patterns[self] ?? [] }
 
     private func contains(_ x: Double, _ y: Double) -> Bool {
         func segment(_ ax: Double, _ ay: Double, _ bx: Double, _ by: Double, _ radius: Double) -> Bool {
@@ -37,8 +51,8 @@ enum FluxSymbol: CaseIterable {
                 || segment(91, 72, 73, 96, 12)
         case .scan:
             let a = abs(x), b = abs(y)
-            let corner = (a >= 68 && a <= 111 && b >= 82 && b <= 92)
-                || (a >= 101 && a <= 111 && b >= 51 && b <= 92)
+            let corner = (a >= 68 && a <= 111 && b >= 76 && b <= 92)
+                || (a >= 95 && a <= 111 && b >= 51 && b <= 92)
             // Three rows of data with a staggered trailing edge.
             let row = Int((y + 60) / 42)
             let line = abs(y - Double(row - 1) * 42) <= 10
@@ -52,12 +66,12 @@ enum FluxSymbol: CaseIterable {
         case .check:
             let ring = hypot(x, y)
             return segment(-83, 0, -26, 56, 17) || segment(-26, 56, 94, -67, 17)
-                || (abs(ring - 100) < 2 && (x < 0 || y > 0) && abs(y) > 22)
+                || (abs(ring - 100) < 5 && (x < 0 || y > 0) && abs(y) > 22)
         case .pause:
             return segment(-38, -66, -38, 66, 19) || segment(38, -66, 38, 66, 19)
         case .warning:
             return segment(0, -76, 0, 20, 17) || hypot(x, y - 72) < 19
-                || abs(hypot(x, y) - 105) < 3
+                || abs(hypot(x, y) - 104) < 6
         case .book: return false
         }
     }

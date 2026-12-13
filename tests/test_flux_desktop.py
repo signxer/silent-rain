@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DesktopReleaseTests(unittest.TestCase):
+    def test_real_sidebar_clicks_and_page_stack(self):
+        subprocess.run([sys.executable, "-B", "gui.py", "--check-ui"], cwd=ROOT,
+                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                       timeout=60, check=True)
+
     def test_dashboard_offscreen(self):
         subprocess.run([sys.executable, str(Path(__file__).resolve())], cwd=ROOT,
                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
@@ -34,6 +39,9 @@ class DesktopReleaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    from flux_qt import _pattern
     from gui import DashboardScreen, QApplication, apply_theme
     app = QApplication([])
     for theme in ("dark", "light"):
@@ -59,6 +67,40 @@ if __name__ == "__main__":
         panel._on_progress(dict(wid=-1, progress="10%"))
         assert panel.current_progress.value() == 81
         assert not panel._wave_timer.isActive()
+        account = SimpleNamespace(cfg_auto_login=True, cfg_password="", cfg_username="demo")
+        with patch("gui.AutoLearner.load_user_credentials") as read_password:
+            for action, expected in [(0, None), (2, False)]:
+                with patch("gui.QDialog.exec", return_value=action):
+                    assert panel._choose_login(account) is expected
+            read_password.assert_not_called()
+            read_password.return_value = {"username": "demo", "password": "fixture"}
+            with patch("gui.QDialog.exec", return_value=1):
+                assert panel._choose_login(account)
+                assert panel._choose_login(account)
+            read_password.assert_called_once()
+        for phase, symbol in (("login", "key"), ("syncing", "sync"), ("online", "scan")):
+            panel._on_stage(phase)
+            assert panel.current_card.symbol == symbol
+            assert panel.current_card._source is None
+            assert not panel.grab().isNull()
+        panel._on_progress(dict(wid=0, course="-", status="等待"))
+        assert panel.current_card.symbol == "scan"
+        panel._on_progress(dict(wid=0, course="test", progress="42%", status="学习中"))
+        assert panel.current_card.symbol == "book"
+        for state, symbol in (("stopped", "pause"), ("failed", "warning"), ("refreshed", "check")):
+            panel._on_done(0, 0, state)
+            assert panel.current_card.symbol == symbol
+            assert panel.btn_sync.isEnabled()
+        for symbol in ("scan", "key", "sync", "pause", "check", "warning"):
+            assert any(0 < point[4] < 1 for point in _pattern(symbol))
+        card = panel.current_card
+        card.set_symbol("key")
+        card.set_phase(0.42)
+        halfway = list(card._points())
+        card.set_symbol("scan")
+        assert list(card._points()) == halfway
+        card.set_phase(1.5)
+        assert len(list(card._points())) == len(_pattern("scan"))
         width = panel.table.width()
         for i in range(510):
             panel._on_log(str(i), "blue")
