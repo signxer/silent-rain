@@ -25,7 +25,9 @@ swift run --package-path native
 
 双方通过标准输入和标准输出传输逐行 JSON-RPC。SwiftUI 生成任务 ID，通过 `learner.start` 开始任务，通过 `learner.refresh_hours` 单独同步学时。长任务期间，桥继续接收 `learner.cancel` 与 `learner.prompt_reply`。引擎以相同的任务 ID 推送阶段、学时、线程、日志、弹窗和最终结果，并允许每个并发弹窗独立答复或超时。
 
-配置使用 `config.get` 和 `config.set`，账号通过 `account.get` 和 `account.save` 保存。原生更新从 [Moisten 发布仓库](https://github.com/signxer/Moisten/releases) 的稳定版本中选择带有 `-native-macOS.zip` 的文件。安装前先停止当前任务、校验应用版本与签名，替换失败时尝试恢复旧应用。
+配置使用 `config.get` 和 `config.set`。`account.get` 只返回账号和登录状态。用户选择使用已存密码后才调用 `account.unlock`，凭据仅在本次引擎进程中复用。选择本次手动登录时，`learner.start` 或 `learner.refresh_hours` 传入 `manual_login: true`，不修改长期偏好。`account.save` 仅在提交新密码时写入钥匙串。
+
+原生更新从 [Moisten 发布仓库](https://github.com/signxer/Moisten/releases) 的稳定版本中选择带有 `-native-macOS.zip` 的文件。安装前先停止当前任务、校验应用版本与签名，替换失败时尝试恢复旧应用。
 
 
 ## 网络诊断

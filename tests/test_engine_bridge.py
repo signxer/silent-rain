@@ -333,6 +333,71 @@ class EngineBusinessMethodTests(unittest.TestCase):
         self.assertTrue(self._call(bridge, out, "learner.close", req_id=2)["result"]["ok"])
 
 
+class KeychainConsentTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.config = Path(folder.name) / "settings.json"
+        self.credentials = Path(folder.name) / "credentials.json"
+        self.credentials.write_text(json.dumps({"username": "demo", "password": "old-copy"}))
+        self.bridge = engine_bridge.EngineBridge(stdin=io.StringIO(), stdout=io.StringIO())
+        for target in [patch.dict(os.environ, {"MOISTEN_CONFIG_PATH": str(self.config)}),
+                       patch("main.USER_CREDENTIALS_PATH", str(self.credentials))]:
+            target.start()
+            self.addCleanup(target.stop)
+        load = patch("main.AutoLearner._load_password", return_value="test-only")
+        store = patch("main.AutoLearner._store_password", return_value=True)
+        self.load, self.store = load.start(), store.start()
+        self.addCleanup(load.stop)
+        self.addCleanup(store.stop)
+
+    def test_startup_and_manual_login_never_access_keychain(self):
+        for _ in range(2):
+            info = self.bridge._m_account_get({})
+            self.assertTrue(info["has_password"])
+            self.assertFalse(info["unlocked"])
+            self.assertNotIn("password", info)
+        self.assertEqual(self.bridge._account_credentials({"auto_login": False}), ("demo", ""))
+        self.bridge._m_account_save({"username": "demo", "auto_login": False, "password": "ignored"})
+        self.load.assert_not_called()
+        self.store.assert_not_called()
+
+    def test_unlock_is_explicit_and_scoped_to_account(self):
+        for _ in range(2):
+            result = self.bridge._m_account_unlock({"username": "demo"})
+            self.assertTrue(result["unlocked"])
+            self.assertNotIn("password", result)
+            self.assertEqual(self.bridge._account_credentials({}), ("demo", "test-only"))
+        self.load.assert_called_once_with("demo")
+        self.bridge._m_account_save({"username": "another", "auto_login": False})
+        self.assertIsNone(self.bridge._session_credentials)
+        with self.assertRaises(ValueError):
+            self.bridge._m_account_unlock({"username": "demo"})
+
+    def test_denial_never_uses_file_copy_or_starts_browser(self):
+        self.load.return_value = ""
+        with self.assertRaises(RuntimeError):
+            self.bridge._m_account_unlock({"username": "demo"})
+        with self.assertRaises(ValueError):
+            self.bridge._m_refresh_hours({"run_id": "denied"})
+        self.assertIsNone(self.bridge._native_run)
+        self.load.assert_called_once_with("demo")
+        self.store.assert_not_called()
+
+    def test_password_write_requires_success_and_keeps_only_marker(self):
+        params = {"username": "demo", "password": "new-password"}
+        self.store.return_value = False
+        with self.assertRaises(RuntimeError):
+            self.bridge._m_account_save(params)
+        self.assertIn("old-copy", self.credentials.read_text())
+        self.store.return_value = True
+        self.assertTrue(self.bridge._m_account_save(params)["unlocked"])
+        self.assertEqual(json.loads(self.credentials.read_text()), {"username": "demo", "keychain": True})
+        self.load.assert_not_called()
+
+
 class AsyncRunnerTests(unittest.TestCase):
     """_AsyncRunner 是引擎跑 async AutoLearner 的基础设施。"""
 
@@ -457,9 +522,6 @@ class NativeLearningRunTests(unittest.TestCase):
             def __init__(self, **_):
                 pass
 
-            def load_user_credentials(self):
-                return None
-
             def apply_exam_settings(self, _):
                 pass
 
@@ -506,6 +568,7 @@ class NativeLearningRunTests(unittest.TestCase):
             with patch.dict(os.environ, {"MOISTEN_CONFIG_PATH": config_path}), \
                  patch("main.AutoLearner", Learner), patch.object(bridge, "emit", emit):
                 try:
+                    self.assertTrue(request("account.unlock", {"username": "fixture"}, 0)["result"]["unlocked"])
                     self.assertTrue(request("learner.start", {"run_id": "run"}, 1)["result"]["accepted"])
                     run = bridge._native_run
                     self.assertTrue(prompt_ready.wait(5))

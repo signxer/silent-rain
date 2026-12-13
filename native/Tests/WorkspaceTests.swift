@@ -2,6 +2,44 @@ import XCTest
 @testable import MoistenNative
 
 final class WorkspaceTests: XCTestCase {
+    func testSavedPasswordWaitsForLoginChoice() {
+        let saved = ["username": "demo", "has_password": true] as [String: Any]
+        XCTAssertTrue(AccountSettings(saved).needsLoginChoice)
+        XCTAssertFalse(AccountSettings(saved.merging(["unlocked": true]) { _, new in new }).needsLoginChoice)
+        XCTAssertFalse(AccountSettings(["username": "demo", "auto_login": false]).needsLoginChoice)
+        XCTAssertFalse(AccountSettings().needsLoginChoice)
+    }
+
+    @MainActor
+    func testStagesFollowEventsAcrossCoursePoolsAndStop() {
+        let model = WorkspaceModel()
+        XCTAssertNil(model.taskStage)
+        model.receive("engine.stage", ["phase": "manual_login"])
+        XCTAssertEqual(model.taskStage, .login)
+        for phase in ["central", "online", "manual"] {
+            model.receive("engine.stage", ["phase": phase])
+            XCTAssertEqual(model.taskStage, .collect)
+            model.receive("engine.progress", ["wid": 1, "course": "-", "status": "等待"])
+            XCTAssertEqual(model.taskStage, .collect)
+            model.receive("engine.progress", ["wid": 1, "course": "课程", "status": "加载中"])
+            XCTAssertEqual(model.taskStage, .study)
+        }
+        model.receive("engine.finished", ["status": "stopped"])
+        XCTAssertEqual(model.taskStage, .study)
+        XCTAssertEqual(model.status, .stopped)
+        model.receive("engine.finished", ["status": "completed"])
+        XCTAssertEqual(model.taskStage, .finish)
+    }
+
+    @MainActor
+    func testNoStudyIfAlreadyAtGoal() {
+        let model = WorkspaceModel()
+        model.receive("engine.stage", ["phase": "syncing"])
+        model.receive("engine.finished", ["status": "goal_reached"])
+        XCTAssertEqual(model.taskStage, .finish)
+        XCTAssertTrue(model.syncOnly)
+    }
+
     func testNativeDownloadsStayOnTheSelectedRelease() {
         let url = "https://github.com/signxer/Moisten/releases/download/v2.5.0/Moisten-2.5.0-native-macOS.zip"
         XCTAssertEqual(UpdateInstaller.nativeArchive(url, version: "2.5.0")?.absoluteString, url)

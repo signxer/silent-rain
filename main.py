@@ -147,6 +147,15 @@ WORKER_STAGGER_SECONDS = 3.0
 # 拦截或驱动半死，就会永远卡在「使用系统 Chrome」那一步且毫无提示。
 BROWSER_STEP_TIMEOUT_SECONDS = 90
 
+# Chrome 只采用最后一个 --disable-features。保留 Playwright 1.60 的
+# chromiumSwitches 默认值，避免追加 macOS 参数时意外改变自动化行为。
+_PLAYWRIGHT_DISABLED_FEATURES = (
+    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,"
+    "DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,"
+    "LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,"
+    "RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion"
+)
+
 # ── 页面导航/等待的通用超时（毫秒）────────────────────────────
 # 历史上散落着 magic number：鼠标悬停同一段语义却各写各的，排查与统一调参都很费劲。
 # 这里把最高频、语义一致的几档集中命名；下方所有站点统一替换，不留半吊子。
@@ -1343,17 +1352,18 @@ class AutoLearner:
 
         # 复用上方已启动的 playwright 实例（不再重复 start，避免驱动进程泄漏）
         # --autoplay-policy：训练营视频靠脚本拉起播放，默认策略会拦截无用户手势的自动播放
-        launch_opts = {
+        chromium_opts = {
             "headless": self.headless,
             "args": ["--autoplay-policy=no-user-gesture-required"],
         }
+        launch_opts = chromium_opts.copy()
         use_system_chrome = False
 
         if self.browser_type == "chrome":
             # 用户选择使用系统 Chrome
             if chrome_path and os.path.exists(chrome_path):
                 # 用户手动指定了路径
-                launch_opts["executablePath"] = chrome_path
+                launch_opts["executable_path"] = chrome_path
                 use_system_chrome = True
                 _log(f"使用指定 Chrome: {chrome_path}", "green")
             elif sys.platform == "win32":
@@ -1389,6 +1399,15 @@ class AutoLearner:
 
         if not use_system_chrome:
             _log("使用内置 Chromium", "yellow")
+        elif sys.platform == "darwin":
+            # 系统 Chrome 启动时会硬链接自身来保留更新前的签名副本，
+            # macOS 会将该操作归到润物并弹出“已阻止修改 App”。
+            # 仅对本次自动化实例关闭副本，不改用户 Chrome 或系统权限。
+            launch_opts["ignore_default_args"] = [_PLAYWRIGHT_DISABLED_FEATURES]
+            launch_opts["args"] = [
+                *chromium_opts["args"],
+                _PLAYWRIGHT_DISABLED_FEATURES + ",MacAppCodeSignClone",
+            ]
 
         try:
             self.browser = await self._browser_step(
@@ -1396,10 +1415,9 @@ class AutoLearner:
         except Exception as e:
             if use_system_chrome:
                 console.print("系统Chrome启动失败，改用内置Chromium", style="yellow")
-                launch_opts.pop("channel", None)
                 try:
                     self.browser = await self._browser_step(
-                        self.playwright.chromium.launch(**launch_opts), "启动内置 Chromium", _log)
+                        self.playwright.chromium.launch(**chromium_opts), "启动内置 Chromium", _log)
                 except Exception as e2:
                     err2 = str(e2)
                     if "Executable doesn't exist" in err2 or "Browser" in err2:
@@ -1415,7 +1433,7 @@ class AutoLearner:
                             raise RuntimeError("Chromium download failed")
                         _log("Chromium 下载完成", "green")
                         self.browser = await self._browser_step(
-                            self.playwright.chromium.launch(**launch_opts),
+                            self.playwright.chromium.launch(**chromium_opts),
                             "启动内置 Chromium", _log)
                     else:
                         raise

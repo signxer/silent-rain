@@ -13,7 +13,7 @@ import asyncio
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -69,6 +69,46 @@ class BrowserStepTimeoutTests(unittest.TestCase):
                                 "启动浏览器/内置 Chromium/建上下文/开标签页都要加超时")
         self.assertIn("new_context", source)
         self.assertIn("new_page", source)
+
+
+class BrowserLaunchTests(unittest.IsolatedAsyncioTestCase):
+    async def launch(self, platform, *, path="", headless=True, browser="chrome", fail=False):
+        driver = AsyncMock()
+        launch = driver.chromium.launch
+        if fail:
+            launch.side_effect = [RuntimeError("Chrome unavailable"), AsyncMock()]
+        learner = AutoLearner(browser=browser, headless=headless)
+        with patch("main.async_playwright") as factory, patch("main._kill_playwright_chrome"), \
+                patch("main.STORAGE_STATE_PATH", ""), patch("main.sys.platform", platform):
+            factory.return_value.start = AsyncMock(return_value=driver)
+            await learner.init(log_callback=lambda *_: None, chrome_path=path)
+        return [call.kwargs for call in launch.await_args_list]
+
+    async def test_mac_chrome_avoids_app_bundle_link(self):
+        for headless in (True, False):
+            opts, = await self.launch("darwin", headless=headless)
+            self.assertEqual(opts["channel"], "chrome")
+            self.assertEqual(opts["headless"], headless)
+            self.assertIn("--autoplay-policy=no-user-gesture-required", opts["args"])
+            flag, = [a for a in opts["args"] if a.startswith("--disable-features=")]
+            self.assertIn("MacAppCodeSignClone", flag.split(","))
+            self.assertIn("MediaRouter", flag.split(","))
+            self.assertEqual(opts["ignore_default_args"], [flag.removesuffix(",MacAppCodeSignClone")])
+
+    async def test_custom_chrome_and_clean_fallback(self):
+        chrome, fallback = await self.launch("darwin", path=__file__, fail=True)
+        self.assertEqual(chrome["executable_path"], __file__)
+        self.assertIn("MacAppCodeSignClone", " ".join(chrome["args"]))
+        probe, builtin = await self.launch("darwin", browser="chromium")
+        self.assertEqual(probe, {"headless": True})
+        self.assertEqual(fallback, builtin)
+        self.assertEqual(builtin, {"headless": True, "args": ["--autoplay-policy=no-user-gesture-required"]})
+
+    async def test_non_mac_chrome_keeps_default_features(self):
+        for platform in ("win32", "linux"):
+            opts, = await self.launch(platform, path=__file__)
+            self.assertNotIn("ignore_default_args", opts)
+            self.assertEqual(opts["args"], ["--autoplay-policy=no-user-gesture-required"])
 
 
 class DebugLogLocationTests(unittest.TestCase):

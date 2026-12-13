@@ -99,12 +99,40 @@ struct DashboardView: View {
     private func hero(width: CGFloat, compact: Bool, short: Bool) -> some View {
         let moving = model.status == .running && !confirmStop && model.prompts.isEmpty
         let inset: CGFloat = compact ? 24 : 36
+        return VStack(spacing: 0) {
+            heroContent(width: width, compact: compact, short: short, moving: moving, inset: inset)
+            TaskProgressRail(reducedMotion: reducedMotion)
+                .padding(.horizontal, inset)
+                .padding(.bottom, 44)
+        }
+        .background {
+            FluxField(running: moving, completed: model.status == .completed, reducedMotion: reducedMotion,
+                      focus: focused?.id, pointer: pointer)
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, Tide.fog.opacity(0.9), Tide.fog],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 100)
+                }
+        }
+        .onContinuousHover { phase in
+            guard moving, !reducedMotion else { return }
+            switch phase {
+            case .active(let point):
+                let x = point.x / max(1, min(1200, width)) * 2 - 1
+                let y = point.y / 155 - 1
+                if abs(x - pointer.x) + abs(y - pointer.y) > 0.05 { pointer = CGPoint(x: x, y: y) }
+            case .ended: pointer = .zero
+            }
+        }
+    }
+
+    private func heroContent(width: CGFloat, compact: Bool, short: Bool, moving: Bool, inset: CGFloat) -> some View {
         let span = min(width, 1200) * (compact ? 0.58 : 0.50)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: moving ? "waveform" : (model.status == .completed ? "checkmark.circle" : "circle.dotted"))
                     .symbolEffect(.variableColor.iterative, options: .repeating, isActive: moving && !reducedMotion && windowState == .key)
-                Text(model.isLearning ? "正在学习" : model.status == .running ? "同步学时" : model.configuration.mode.title)
+                Text(model.activityTitle)
                 if model.isLearning {
                     Text("·")
                     Text(model.configuration.mode.title)
@@ -144,22 +172,8 @@ struct DashboardView: View {
         .animation(reducedMotion ? nil : .easeOut(duration: 0.2), value: title)
         .frame(width: max(260, span - inset), alignment: .leading)
         .padding(.leading, inset)
-        .padding(.bottom, 22)
-        .frame(maxWidth: .infinity, minHeight: short ? 258 : (compact ? 288 : 310), alignment: .leading)
-        .background {
-            FluxField(running: moving, completed: model.status == .completed, reducedMotion: reducedMotion,
-                      focus: focused?.id, pointer: pointer)
-        }
-        .onContinuousHover { phase in
-            guard moving, !reducedMotion else { return }
-            switch phase {
-            case .active(let point):
-                let x = point.x / max(1, min(1200, width)) * 2 - 1
-                let y = point.y / 155 - 1
-                if abs(x - pointer.x) + abs(y - pointer.y) > 0.05 { pointer = CGPoint(x: x, y: y) }
-            case .ended: pointer = .zero
-            }
-        }
+        .padding(.vertical, short ? 14 : 22)
+        .frame(maxWidth: .infinity, minHeight: short ? 193 : (compact ? 214 : 236), alignment: .leading)
     }
 
     private var heroDetail: String {
@@ -173,6 +187,7 @@ struct DashboardView: View {
         if model.active { return "浏览器和学习进度会在这里实时更新" }
         if !model.account.configured { return "保存账号后即可开始学习" }
         if !model.configuration.configured { return "设置培训目标，或粘贴要学习的链接" }
+        if model.account.needsLoginChoice { return "开始时可选择使用已存密码，或在浏览器中手动登录。" }
         if model.configuration.mode == .manual {
             return "手动链接 · \(model.configuration.urls.count) 个已保存"
         }

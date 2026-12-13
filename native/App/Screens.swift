@@ -296,6 +296,64 @@ struct LearningSettingsView: View {
     }
 }
 
+struct LoginChoiceView: View {
+    @EnvironmentObject private var model: WorkspaceModel
+    let intent: LoginIntent
+    @State private var busy = false
+    @State private var feedback: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(systemName: "key.fill")
+                    .font(.title2)
+                    .foregroundStyle(Tide.accent)
+                    .frame(width: 46, height: 46)
+                    .glassEffect(.regular.tint(Tide.sea.opacity(0.12)), in: .circle)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("选择登录方式").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("登录学习平台后继续\(intent.rawValue)").foregroundStyle(Tide.muted)
+                }
+            }
+            Text("选择“使用已存密码”后，润物的登录组件 MoistenEngine 可能会请求读取钥匙串中“Moisten”保存的学习平台密码。")
+            Text("如果 macOS 弹出授权窗口，请只在系统窗口输入“登录”钥匙串密码（通常是 Mac 开机密码）。选择“允许”即可，无需选择“始终允许”。")
+                .foregroundStyle(Tide.muted)
+            Label("本次手动登录会打开浏览器，不读取钥匙串，也不改变登录设置。", systemImage: "safari")
+                .font(.callout).foregroundStyle(Tide.muted)
+            if let feedback {
+                Text(feedback).foregroundStyle(.secondary).accessibilityAddTraits(.isStaticText)
+            }
+            HStack(spacing: 10) {
+                Button("取消", role: .cancel) { model.pendingLogin = nil }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("本次手动登录") { proceed(manual: true) }
+                    .buttonStyle(.glass)
+                Button("使用已存密码") { proceed(manual: false) }
+                    .buttonStyle(.glassProminent)
+            }
+            .controlSize(.large)
+            .disabled(busy)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Tide.ink)
+        .frame(width: 440)
+        .padding(26)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func proceed(manual: Bool) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await model.continueLogin(intent, manual: manual) }
+            catch { feedback = error.localizedDescription }
+        }
+    }
+}
+
 struct AccountView: View {
     @EnvironmentObject private var model: WorkspaceModel
     @State private var username: String
@@ -321,7 +379,7 @@ struct AccountView: View {
                 Divider()
                 SettingLine(title: "登录方式", detail: autoLogin
                             ? "自动填写已保存的账号和密码。"
-                            : "开始学习时，在打开的浏览器中完成登录。") {
+                            : "在浏览器中登录，润物不会读取钥匙串。") {
                     Picker("登录方式", selection: $autoLogin) {
                         Text("自动登录").tag(true)
                         Text("手动登录").tag(false)
@@ -336,10 +394,18 @@ struct AccountView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 220)
                     }
+                    Label(password.isEmpty && keptPassword
+                          ? "启动时不会读取密码。开始学习或同步学时时，可选择使用已存密码或手动登录。"
+                          : "保存时，MoistenEngine 会将学习平台密码存入 Mac 钥匙串。若系统要求授权，请只在系统窗口输入钥匙串密码。",
+                          systemImage: "lock.shield")
+                        .font(.callout).foregroundStyle(Tide.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             SaveBar(feedback: feedback, busy: busy) {
-                Button(model.active ? "保存并重新开始" : "保存账号") { Task { await save() } }
+                Button(model.active ? "保存并重新开始" : autoLogin && !password.isEmpty ? "保存到钥匙串" : "保存账号") {
+                    Task { await save() }
+                }
                     .buttonStyle(.glassProminent)
                     .disabled(!valid || busy || !model.connected)
             }

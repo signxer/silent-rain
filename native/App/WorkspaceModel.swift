@@ -122,7 +122,9 @@ struct AccountSettings {
     var username = ""
     var hasPassword = false
     var autoLogin = true
+    var unlocked = false
     var configured: Bool { !username.isEmpty && (!autoLogin || hasPassword) }
+    var needsLoginChoice: Bool { configured && autoLogin && !unlocked }
 
     init() {}
 
@@ -130,7 +132,18 @@ struct AccountSettings {
         username = data["username"] as? String ?? ""
         hasPassword = data["has_password"] as? Bool ?? false
         autoLogin = data["auto_login"] as? Bool ?? true
+        unlocked = data["unlocked"] as? Bool ?? false
     }
+}
+
+enum LoginIntent: String, Identifiable {
+    case study = "开始学习"
+    case refresh = "同步学时"
+    var id: String { rawValue }
+}
+
+enum TaskStage: String, CaseIterable {
+    case login = "登录", collect = "采集", study = "学习", finish = "结束"
 }
 
 struct LearningPrompt: Identifiable {
@@ -265,8 +278,11 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var logs: [LearningLog] = []
     @Published private(set) var configuration = WorkspaceConfiguration()
     @Published private(set) var account = AccountSettings()
+    @Published var pendingLogin: LoginIntent?
     @Published private(set) var status = Status.starting
     @Published private(set) var phase = ""
+    @Published private(set) var taskStage: TaskStage?
+    @Published private(set) var syncOnly = false
     @Published private(set) var identity = ""
     @Published private(set) var message: String?
     @Published private(set) var hours: [TrainingPhase: Double] = [:]
@@ -301,6 +317,13 @@ final class WorkspaceModel: ObservableObject {
 
     var active: Bool { status == .running || status == .stopping }
     var isLearning: Bool { status == .running && !refreshing }
+    var activityTitle: String {
+        guard status == .running else { return configuration.mode.title }
+        if phase == "final_sync" { return "同步结果" }
+        if refreshing || phase == "syncing" { return "同步学时" }
+        if phase == "browser" { return "准备中" }
+        return (taskStage?.rawValue ?? "准备") + "中"
+    }
     var canRun: Bool { connected && account.configured && configuration.configured }
     var currentPhase: TrainingPhase? { TrainingPhase(rawValue: phase) }
     var focusWorker: WorkerSnapshot? {
@@ -312,13 +335,18 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var phaseTitle: String {
-        if let currentPhase { return currentPhase.title }
+        if let currentPhase {
+            return taskStage == .collect ? "正在采集课程" : currentPhase.title
+        }
         switch phase {
         case "browser": return "正在启动浏览器"
         case "login": return "正在登录学习平台"
         case "manual_login": return "请在浏览器中完成登录"
         case "syncing": return "正在同步学时"
-        case "manual": return manualStatus.isEmpty ? "正在处理学习链接" : manualStatus
+        case "final_sync": return "正在同步学习结果"
+        case "manual":
+            if taskStage == .collect { return "正在采集学习链接" }
+            return manualStatus.isEmpty ? "正在处理学习链接" : manualStatus
         default: return status.title
         }
     }
@@ -366,7 +394,7 @@ final class WorkspaceModel: ObservableObject {
             status = .ready
             // Engine startup can finish after the user has navigated to settings.
             if configuration.hasRuntimeSettings && account.configured && configuration.configured {
-                if !didAutoStart {
+                if !didAutoStart && !account.needsLoginChoice {
                     didAutoStart = true
                     await start(showDashboard: false)
                 }
@@ -414,8 +442,8 @@ final class WorkspaceModel: ObservableObject {
 
     func saveAccount(username: String, password: String, autoLogin: Bool) async throws {
         account = AccountSettings(try await engine.request("account.save", [
-            "username": username, "password": password, "auto_login": autoLogin,
-        ]))
+            "username": username, "password": autoLogin ? password : "", "auto_login": autoLogin,
+        ], timeout: 180))
         if active && status != .stopping {
             restartAfterStop = true
             await stop()
@@ -429,19 +457,41 @@ final class WorkspaceModel: ObservableObject {
         guard account.configured else { page = .account; return }
         guard configuration.configured else { page = .learning; return }
         if showDashboard { page = .dashboard }
-        await run(refresh: false)
+        await requestLogin(for: .study)
     }
 
     func refresh() async {
         guard !active, connected, !installationRequested else { return }
         guard account.configured else { page = .account; return }
-        await run(refresh: true)
+        await requestLogin(for: .refresh)
     }
 
-    private func run(refresh: Bool) async {
+    private func requestLogin(for intent: LoginIntent) async {
+        guard pendingLogin == nil else { return }
+        if account.needsLoginChoice {
+            pendingLogin = intent
+            return
+        }
+        await run(refresh: intent == .refresh)
+    }
+
+    func continueLogin(_ intent: LoginIntent, manual: Bool) async throws {
+        guard pendingLogin == intent, connected, !active, !installationRequested else { return }
+        if !manual {
+            let result = try await engine.request("account.unlock", ["username": account.username], timeout: 180)
+            guard pendingLogin == intent, connected, !installationRequested else { return }
+            account = AccountSettings(result)
+        }
+        pendingLogin = nil
+        await run(refresh: intent == .refresh, manual: manual)
+    }
+
+    private func run(refresh: Bool, manual: Bool = false) async {
         let id = UUID().uuidString
         runID = id
         refreshing = refresh
+        syncOnly = refresh
+        taskStage = .login
         prompts = []
         message = nil
         status = .running
@@ -459,7 +509,8 @@ final class WorkspaceModel: ObservableObject {
             goalEstimate = ProgressEstimate()
         }
         do {
-            _ = try await engine.request(refresh ? "learner.refresh_hours" : "learner.start", ["run_id": id])
+            _ = try await engine.request(refresh ? "learner.refresh_hours" : "learner.start",
+                                         ["run_id": id, "manual_login": manual])
         } catch {
             guard runID == id else { return }
             runID = nil
@@ -541,7 +592,13 @@ final class WorkspaceModel: ObservableObject {
             if !showLogs || page != .dashboard { unreadLogs = min(100, unreadLogs + 1) }
         case "engine.stage":
             phase = payload["phase"] as? String ?? ""
-            if !refreshing, TrainingPhase(rawValue: phase) != nil {
+            switch phase {
+            case "browser", "login", "manual_login": taskStage = .login
+            case "syncing", "central", "online", "manual": taskStage = .collect
+            case "final_sync": taskStage = .finish
+            default: break
+            }
+            if !refreshing, TrainingPhase(rawValue: phase) != nil || phase == "manual" || phase == "final_sync" {
                 workers.removeAll()
                 if let progress { goalEstimate.record(progress) }
             }
@@ -582,8 +639,10 @@ final class WorkspaceModel: ObservableObject {
                 if total > 0 { manualTotal = total }
                 manualDone = payload["manual_done"] as? Int ?? manualDone
                 manualStatus = payload["manual_status"] as? String ?? ""
+                if manualDone > 0 || manualStatus == "正在考试" { taskStage = .study }
             } else if let id = payload["wid"] as? Int, let worker = WorkerSnapshot(payload, previous: workers[id]) {
                 workers[id] = worker
+                if worker.active && taskStage == .collect { taskStage = .study }
             }
         case "engine.prompt":
             if status == .running, let prompt = LearningPrompt(payload) { prompts.append(prompt) }
@@ -604,14 +663,19 @@ final class WorkspaceModel: ObservableObject {
             status = .stopped
             message = "学习进度已保留"
         case "goal_reached":
+            // 目标已在首次同步时达成，不把未执行的课程采集和学习标为完成。
+            syncOnly = true
+            taskStage = .finish
             status = .completed
             message = "已达到设定的学习目标"
         case "completed", "incomplete":
             let succeeded = payload["success"] as? Int ?? 0
             let failed = payload["failed"] as? Int ?? 0
             status = payload["status"] as? String == "incomplete" || failed > 0 ? .incomplete : .completed
+            if status == .completed { taskStage = .finish }
             message = "已完成 \(succeeded) 项 · 失败 \(failed) 项"
         case "refreshed":
+            taskStage = .finish
             status = .ready
             message = "学时已同步"
         case "unconfigured":
@@ -632,6 +696,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func engineExited(_ error: String) {
         runID = nil
+        pendingLogin = nil
         connected = false
         prompts = []
         restartAfterStop = false

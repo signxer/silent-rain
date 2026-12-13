@@ -14,7 +14,9 @@ final class SidebarTests: XCTestCase {
         defer { window.close() }
         for (compact, hasUpdate) in [(false, false), (true, true), (false, true)] {
             let host = NSHostingView(rootView: SidebarPages(
-                selection: Binding(get: { model.page }, set: { model.page = $0 }),
+                selection: Binding(get: { model.page }, set: { page in
+                    withAnimation(Tide.pageSwitch) { model.page = page }
+                }),
                 compact: compact, hasUpdate: hasUpdate
             ).padding(.horizontal, 10))
             window.contentView = host

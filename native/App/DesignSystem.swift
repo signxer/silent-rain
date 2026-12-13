@@ -24,6 +24,7 @@ enum Tide {
     static let contentPadding: CGFloat = 28
     static let spring = Animation.spring(duration: 0.32, bounce: 0.08)
     static let dissolve = Animation.easeInOut(duration: 0.16)
+    static let pageSwitch = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)
 }
 
 struct Surface: ViewModifier {

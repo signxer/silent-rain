@@ -178,6 +178,7 @@ class EngineBridge:
         self._out = stdout or sys.stdout
         self._lock = threading.Lock()
         self._config_lock = threading.Lock()
+        self._session_credentials = None
         self._learner = None
         self._runner = _AsyncRunner()
         self._cancel = threading.Event()
@@ -199,6 +200,7 @@ class EngineBridge:
             "learner.prompt_reply": self._m_prompt_reply,
             "learner.refresh_hours": self._m_refresh_hours,
             "account.get": self._m_account_get,
+            "account.unlock": self._m_account_unlock,
             "account.save": self._m_account_save,
             "input.parse_urls": self._m_parse_urls,
             "exam.test_connection": self._m_test_exam_connection,
@@ -585,6 +587,8 @@ class EngineBridge:
             raise ValueError("缺少任务 ID")
         with self._config_lock:
             config = read_config(self._config_path())
+        if params.get("manual_login") is True:
+            config["auto_login"] = False  # 仅本次，不改已保存的登录方式
         if not refresh:
             if config.get("mode") == "manual":
                 urls = config.get("manual_urls")
@@ -601,9 +605,10 @@ class EngineBridge:
         def emit(kind, payload):
             self.emit(f"engine.{kind}", {**payload, "run_id": run_id})
 
+        credentials = self._account_credentials(config)
         run = LearningRun(run_id, emit)
         self._native_run = run
-        run.finished = self._runner.submit(self._run_native(run, config, refresh=refresh))
+        run.finished = self._runner.submit(self._run_native(run, config, credentials, refresh=refresh))
         return {"accepted": True, "run_id": run_id}
 
     def _m_start_native_run(self, params):
@@ -612,7 +617,7 @@ class EngineBridge:
     def _m_refresh_hours(self, params):
         return self._new_native_run(params, refresh=True)
 
-    async def _run_native(self, run, config, *, refresh):
+    async def _run_native(self, run, config, credentials, *, refresh):
         from learning_workflow import run_learning, sync_hours
         from main import AutoLearner, exam_settings_from_config
 
@@ -648,8 +653,7 @@ class EngineBridge:
             return tags
 
         async def setup():
-            credentials = self._account_credentials(config)
-            username, password = credentials["username"], credentials["password"]
+            username, password = credentials
             if not username or (auto_login and not password):
                 raise ValueError("请在账号设置中保存登录信息")
             emit("stage", {"phase": "browser"})
@@ -714,6 +718,7 @@ class EngineBridge:
                 result["status"] = "refreshed"
             else:
                 if config.get("mode") == "manual":
+                    emit("stage", {"phase": "syncing"})
                     try:
                         await sync_hours(learner, config, save, hours, log)
                     except Exception as exc:
@@ -723,6 +728,7 @@ class EngineBridge:
                     progress=lambda data: emit("progress", data), hours=hours, log=log, save=save,
                 )
                 if config.get("mode") == "manual" and not run.stop.is_set():
+                    emit("stage", {"phase": "final_sync"})
                     try:
                         await asyncio.wait_for(sync_hours(learner, config, save, hours, log, force=True), 25)
                     except Exception as exc:
@@ -770,47 +776,73 @@ class EngineBridge:
         lines, urls, types = parse_manual_urls(str(params.get("text") or ""))
         return {"urls": urls, "invalid": len(lines) - len(urls), "types": types}
 
-    def _account_credentials(self, config):
-        from main import AutoLearner
+    def _account_info(self, config):
+        """启动和查看设置只读取账号及保存标记，不解密旧文件、不访问钥匙串。"""
+        from learning_workflow import read_config
+        from main import USER_CREDENTIALS_PATH
 
-        saved = AutoLearner().load_user_credentials() or {}
-        legacy_name = str(config.get("username") or "")
-        username = legacy_name or str(saved.get("username") or "")
-        password = str(config.get("password") or "") if legacy_name else ""
-        if not password and username == saved.get("username"):
-            password = str(saved.get("password") or "")
-        return {"username": username, "password": password}
+        saved = read_config(USER_CREDENTIALS_PATH)
+        username = str(config.get("username") or saved.get("username") or "")
+        legacy = config.get("username") and config.get("password")
+        stored = username == saved.get("username") and (saved.get("keychain") or saved.get("password"))
+        return {"username": username, "has_password": bool(legacy or stored),
+                "auto_login": bool(config.get("auto_login", True)),
+                "unlocked": bool(self._session_credentials and self._session_credentials[0] == username)}
+
+    def _account_credentials(self, config):
+        info = self._account_info(config)
+        username = info["username"]
+        if not info["auto_login"]:
+            return username, ""
+        if info["unlocked"]:
+            return self._session_credentials
+        raise ValueError("请先选择使用已存密码或手动登录")
 
     def _m_account_get(self, _params):
         from learning_workflow import read_config
-        from main import AutoLearner
 
-        config = read_config(self._config_path())
-        saved = self._account_credentials(config)
-        auto_login = bool(config.get("auto_login", True))
-        if config.get("username") and (saved["password"] or not auto_login):
-            if AutoLearner().save_user_credentials(saved["username"], saved["password"]):
-                self._update_config({}, remove=("username", "password"))
-        return {"username": saved["username"], "has_password": bool(saved["password"]),
-                "auto_login": auto_login}
+        return self._account_info(read_config(self._config_path()))
 
-    def _m_account_save(self, params):
+    def _m_account_unlock(self, params):
         from learning_workflow import read_config
         from main import AutoLearner
 
-        username = str(params.get("username") or "").strip()
-        password = str(params.get("password") or "")
-        auto_login = bool(params.get("auto_login", True))
         config = read_config(self._config_path())
-        saved = self._account_credentials(config)
-        if username == saved["username"] and not password:
-            password = saved["password"]
-        if not username or (auto_login and not password):
+        info = self._account_info(config)
+        username = info["username"]
+        if not username or params.get("username") != username or not info["auto_login"]:
+            raise ValueError("登录设置已更改，请重新选择登录方式")
+        if not info["unlocked"]:
+            password = str(config.get("password") or "") if config.get("username") else ""
+            if not password:
+                # 拒绝或取消后不能再通过旧文件中的混淆副本继续登录。
+                password = AutoLearner._load_password(username)
+            if not password:
+                raise RuntimeError("未读取到密码。可手动登录，或在“账号与登录”中重新保存密码。")
+            self._session_credentials = (username, password)
+        return {**info, "unlocked": True}
+
+    def _m_account_save(self, params):
+        from main import AutoLearner, USER_CREDENTIALS_PATH, _atomic_json_dump
+
+        username = str(params.get("username") or "").strip()
+        auto_login = bool(params.get("auto_login", True))
+        password = str(params.get("password") or "") if auto_login else ""
+        saved = self._m_account_get({})
+        same = username == saved["username"]
+        if not username or (auto_login and not password and not (same and saved["has_password"])):
             raise ValueError("自动登录需要账号和密码，手动登录需要账号")
-        if not AutoLearner().save_user_credentials(username, password):
-            raise RuntimeError("未能保存账号")
-        self._update_config({"auto_login": auto_login}, remove=("username", "password"))
-        return {"username": username, "has_password": bool(password), "auto_login": auto_login}
+        if password and not AutoLearner._store_password(username, password):
+            raise RuntimeError("未能保存到钥匙串。请重试，或选择手动登录。")
+        if password or not same:
+            _atomic_json_dump(USER_CREDENTIALS_PATH, {"username": username, "keychain": bool(password)})
+            self._update_config({"auto_login": auto_login}, remove=("username", "password"))
+            self._session_credentials = (username, password) if password else None
+        else:
+            self._update_config({"auto_login": auto_login})
+            if not auto_login:
+                self._session_credentials = None
+        return self._m_account_get({})
 
     def _m_test_exam_connection(self, params):
         from main import DeepSeekClient, DEEPSEEK_DEFAULT_BASE_URL, exam_settings_from_config

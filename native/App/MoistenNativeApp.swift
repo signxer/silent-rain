@@ -124,29 +124,49 @@ struct WorkspaceView: View {
     @Environment(\.colorScheme) private var theme
     @State private var themeError: String?
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var entryOffset: CGFloat = 0
     @StateObject private var updater = UpdateInstaller()
 
     var reducedMotion: Bool { accessibilityReduceMotion || model.configuration.reducedMotion }
+
+    private var sidebarSelection: Binding<WorkspacePage> {
+        Binding(get: { model.page }, set: { destination in
+            guard destination != model.page else { return }
+            let pages = WorkspacePage.allCases
+            let forward = (pages.firstIndex(of: destination) ?? 0) > (pages.firstIndex(of: model.page) ?? 0)
+            let keyboard = NSApp.currentEvent?.type == .keyDown
+            entryOffset = reducedMotion || keyboard ? 0 : (forward ? 12 : -12)
+            withAnimation(keyboard ? nil : reducedMotion ? Tide.dissolve : Tide.pageSwitch) {
+                model.page = destination
+            }
+        })
+    }
+
+    @ViewBuilder private var detailPage: some View {
+        switch model.page {
+        case .dashboard: DashboardView(reducedMotion: reducedMotion)
+        case .learning: LearningSettingsView(config: model.configuration)
+        case .account: AccountView(settings: model.account).id(model.account.username)
+        case .browser: BrowserSettingsView(config: model.configuration)
+        case .exams: ExamSettingsView(config: model.configuration)
+        case .appearance: AppearanceView(updater: updater)
+        }
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             sidebar
                 .navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 246)
         } detail: {
-            Group {
-                switch model.page {
-                case .dashboard: DashboardView(reducedMotion: reducedMotion)
-                case .learning:
-                    LearningSettingsView(config: model.configuration)
-                case .account:
-                    AccountView(settings: model.account)
-                        .id(model.account.username)
-                case .browser: BrowserSettingsView(config: model.configuration)
-                case .exams: ExamSettingsView(config: model.configuration)
-                case .appearance: AppearanceView(updater: updater)
-                }
+            ZStack {
+                detailPage
+                    .id(model.page)
+                    .transition(.asymmetric(
+                        insertion: reducedMotion ? .opacity : .offset(y: entryOffset).combined(with: .opacity),
+                        removal: .opacity))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .background(Tide.canvas)
             .safeAreaInset(edge: .leading, spacing: 0) {
                 if columns == .detailOnly {
@@ -155,7 +175,6 @@ struct WorkspaceView: View {
                 }
             }
             .navigationTitle(model.page.title)
-            .animation(reducedMotion ? nil : Tide.dissolve, value: model.page)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -187,6 +206,9 @@ struct WorkspaceView: View {
         } message: {
             Text(themeError ?? "")
         }
+        .sheet(item: $model.pendingLogin) { intent in
+            LoginChoiceView(intent: intent)
+        }
         .sheet(isPresented: hasPrompts) {
             PendingLearningPrompts()
                 .interactiveDismissDisabled()
@@ -214,7 +236,8 @@ struct WorkspaceView: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .help("展开侧边栏")
                 .accessibilityLabel("展开侧边栏")
-                SidebarPages(selection: $model.page, compact: true, hasUpdate: model.update?.needsUpdate == true)
+                SidebarPages(selection: sidebarSelection, compact: true, hasUpdate: model.update?.needsUpdate == true,
+                             reducedMotion: reducedMotion)
                 Spacer()
                 Button {
                     Task {
@@ -250,12 +273,13 @@ struct WorkspaceView: View {
             .padding(.leading, 16)
             .padding(.top, 10)
 
-            SidebarPages(selection: $model.page, compact: false, hasUpdate: model.update?.needsUpdate == true)
+            SidebarPages(selection: sidebarSelection, compact: false, hasUpdate: model.update?.needsUpdate == true,
+                         reducedMotion: reducedMotion)
                 .padding(.horizontal, 10)
             Spacer(minLength: 0)
 
             HStack(spacing: 4) {
-                Button { model.page = .account } label: {
+                Button { sidebarSelection.wrappedValue = .account } label: {
                     HStack(spacing: 8) {
                         ZStack {
                             Circle().fill(LinearGradient(colors: [Tide.cyan.opacity(0.3), Tide.blue.opacity(0.27)],
@@ -311,6 +335,8 @@ struct SidebarPages: View {
     @Binding var selection: WorkspacePage
     let compact: Bool
     let hasUpdate: Bool
+    var reducedMotion = false
+    @Namespace private var indicator
 
     var body: some View {
         VStack(alignment: compact ? .center : .leading, spacing: compact ? 6 : 3) {
@@ -359,7 +385,18 @@ struct SidebarPages: View {
             .padding(.horizontal, compact ? 0 : 10)
             .frame(width: compact ? 38 : nil, height: 36)
             .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
-            .background(Tide.accent.opacity(selected && !compact ? 0.15 : 0), in: .rect(cornerRadius: 11))
+            .background {
+                if selected {
+                    let highlight = RoundedRectangle(cornerRadius: compact ? 19 : 11)
+                        .fill(Tide.accent.opacity(compact ? 0.2 : 0.15))
+                        .allowsHitTesting(false)
+                    if reducedMotion {
+                        highlight.transition(.opacity)
+                    } else {
+                        highlight.matchedGeometryEffect(id: "selection", in: indicator)
+                    }
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
