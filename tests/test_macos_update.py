@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -479,17 +479,22 @@ class UpdateCheckFailureTests(unittest.TestCase):
         self.assertFalse(needs)
 
     def test_manual_check_emits_error_not_up_to_date(self):
-        """手动检查失败只能发 fail 信号，不能再发"无需更新"的结果。"""
-        import inspect
-        src = inspect.getsource(gui.DashboardScreen._check_update_manual)
-        self.assertIn("update_check_fail_signal", src)
-        self.assertNotIn('emit((CURRENT_VERSION, False, "", {}))', src)
+        window = Mock()
+        window._finish_check.return_value = True
+        with patch.object(gui.InfoBar, "success") as success, patch.object(gui.InfoBar, "error") as error:
+            gui.MainWindow._on_update_check_fail(window, "network unreachable")
+        success.assert_not_called()
+        error.assert_called_once()
+        self.assertIs(error.call_args.kwargs["parent"], window)
+        self.assertIn("network unreachable", window._finish_check.call_args.args[0])
 
     def test_auto_check_failure_is_silent_but_logged(self):
-        import inspect
-        src = inspect.getsource(gui.MainWindow._check_update)
-        self.assertNotIn('emit((CURRENT_VERSION, False, "", {}))', src)
-        self.assertIn("debug(", src)
+        window = Mock()
+        window._finish_check.return_value = False
+        with patch.object(gui, "debug") as log, patch.object(gui.InfoBar, "error") as error:
+            gui.MainWindow._on_update_check_fail(window, "network unreachable")
+        error.assert_not_called()
+        self.assertIn("network unreachable", log.call_args.args[0])
 
 
 class MacOSNativeStyleTests(unittest.TestCase):

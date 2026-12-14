@@ -185,8 +185,7 @@ struct DashboardView: View {
                 .joined(separator: " · ")
         }
         if model.active { return "浏览器和学习进度会在这里实时更新" }
-        if !model.account.configured { return "保存账号后即可开始学习" }
-        if !model.configuration.configured { return "设置培训目标，或粘贴要学习的链接" }
+        if let step = model.setup.remaining.first { return "继续初次设置 · \(step.title)" }
         if model.account.needsLoginChoice { return "开始时可选择使用已存密码，或在浏览器中手动登录。" }
         if model.configuration.mode == .manual {
             return "手动链接 · \(model.configuration.urls.count) 个已保存"
@@ -246,8 +245,7 @@ struct DashboardView: View {
     private var mainAction: (String, String) {
         if model.active { return ("停止学习", "stop.fill") }
         if model.status == .failed && !model.connected { return ("重连引擎", "arrow.clockwise") }
-        if !model.account.configured { return ("设置账号", "person.crop.circle") }
-        if !model.configuration.configured { return ("配置学习", "slider.horizontal.3") }
+        if let step = model.setup.remaining.first { return ("继续设置", step.icon) }
         if model.status == .stopped { return ("继续学习", "play.fill") }
         return ("开始学习", "play.fill")
     }

@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DesktopReleaseTests(unittest.TestCase):
     def test_real_sidebar_clicks_and_page_stack(self):
+        # A non-Chinese Windows console must not interrupt the first-run account step.
         subprocess.run([sys.executable, "-B", "gui.py", "--check-ui"], cwd=ROOT,
-                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONIOENCODING": "cp1252"},
                        timeout=60, check=True)
 
     def test_dashboard_offscreen(self):

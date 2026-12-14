@@ -1691,18 +1691,20 @@ class AutoLearner:
                 console.print("加载凭证失败", style="yellow")
         return None
 
-    def save_user_credentials(self, username: str, password: str):
+    def save_user_credentials(self, username: str, password: str, *, quiet=False):
         """保存用户凭证（优先系统钥匙串，文件仅存账号与混淆兜底）"""
         try:
             ok = self._store_password(username, password) if password else True
             # 文件仍写一份 XOR 兜底，供无 keyring 环境回退
             encrypted_pw = self._xor_crypt(password) if password else ""
             _atomic_json_dump(USER_CREDENTIALS_PATH, {"username": username, "password": encrypted_pw})
-            console.print("凭证已保存" + ("（系统钥匙串）" if ok else "（本地混淆存储）"), style="green")
-            return True
-        except Exception as e:
-            console.print("保存凭证失败", style="yellow")
+        except Exception:
+            if not quiet:
+                console.print("保存凭证失败", style="yellow")
             return False
+        if not quiet:
+            console.print("凭证已保存" + ("（系统钥匙串）" if ok else "（本地混淆存储）"), style="green")
+        return True
 
     def load_progress(self) -> dict:
         """加载学习进度（已完成的专题班ID集合）"""

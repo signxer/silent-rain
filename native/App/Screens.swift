@@ -23,6 +23,9 @@ private struct SettingsScaffold<Content: View>: View {
                             .background(Tide.fog)
                     }
                     .clipShape(.rect(cornerRadius: 20))
+                if model.guiding(model.page) {
+                    SetupProgress()
+                }
                 content
             }
             .frame(maxWidth: 790)
@@ -33,6 +36,41 @@ private struct SettingsScaffold<Content: View>: View {
             .padding(.bottom, 26)
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+private struct SetupProgress: View {
+    @EnvironmentObject private var model: WorkspaceModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("初次设置").font(.headline)
+                Spacer()
+                Text("已完成 \(InitialSetup.steps.count - model.setup.remaining.count) / \(InitialSetup.steps.count)")
+                    .monospacedDigit().foregroundStyle(Tide.muted)
+            }
+            HStack(spacing: 10) {
+                ForEach(Array(InitialSetup.steps.enumerated()), id: \.element) { index, step in
+                    if index > 0 { Rectangle().fill(Tide.edge).frame(height: 1) }
+                    let done = !model.setup.remaining.contains(step)
+                    let selected = step == model.page
+                    HStack(spacing: 7) {
+                        Image(systemName: done ? "checkmark.circle.fill" : "\(index + 1).circle.fill")
+                            .font(.title3).foregroundStyle(done ? Tide.sea : selected ? Tide.blue : Tide.muted)
+                        Text(step.title).fontWeight(selected ? .semibold : .regular)
+                            .foregroundStyle(selected ? Tide.ink : Tide.muted)
+                    }
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(step.title)，\(done ? "已完成" : selected ? "当前步骤" : "待设置")")
+                }
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 16)
+        .modifier(Surface())
+        .animation(reduced || model.configuration.reducedMotion ? nil : Tide.dissolve, value: model.setup.remaining)
     }
 }
 
@@ -119,16 +157,18 @@ struct LearningSettingsView: View {
 
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SaveBar(feedback: feedback, busy: busy || isParsing) {
+            SaveBar(feedback: learningFeedback, busy: busy || isParsing) {
                 if !model.active {
-                    Button("保存") { Task { await save(start: false) } }
+                    Button(model.guiding(.learning) ? "仅保存" : "保存") { Task { await save(start: false) } }
                         .buttonStyle(.glass)
+                        .disabled(model.guiding(.learning) && !validTask)
                 }
                 Button(model.active ? "保存并重新开始" : "保存并开始") {
                     Task { await save(start: true) }
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(!validTask || model.status == .stopping || model.installationRequested)
+                .disabled(!validTask || !model.configuration.hasRuntimeSettings || !model.account.configured
+                          || model.status == .stopping || model.installationRequested)
             }
             .disabled(!model.connected || busy || isParsing || !validInput)
             .frame(maxWidth: 790)
@@ -140,6 +180,14 @@ struct LearningSettingsView: View {
         .task(id: links) { await inspectLinks(links) }
         .animation(reduceMotion || model.configuration.reducedMotion ? nil : Tide.spring, value: central.source)
         .animation(reduceMotion || model.configuration.reducedMotion ? nil : Tide.spring, value: online.source)
+    }
+
+    private var learningFeedback: String? {
+        if !validInput { return "自定义学时需大于 0。" }
+        if model.guiding(.learning) && !validTask {
+            return mode == .manual ? "请添加有效链接。" : "请选择至少一项目标。"
+        }
+        return feedback
     }
 
     private var validInput: Bool {
@@ -284,7 +332,7 @@ struct LearningSettingsView: View {
             patch["goal_stop_mode"] = stopMode
             patch["study_goal"] = 0
             let wasActive = model.active
-            try await model.save(patch, restart: true)
+            try await model.save(patch, restart: true, setupStep: .learning)
             feedback = "已保存"
             if start {
                 model.page = .dashboard
@@ -403,13 +451,19 @@ struct AccountView: View {
                 }
             }
             SaveBar(feedback: feedback, busy: busy) {
-                Button(model.active ? "保存并重新开始" : autoLogin && !password.isEmpty ? "保存到钥匙串" : "保存账号") {
+                Button(saveTitle) {
                     Task { await save() }
                 }
                     .buttonStyle(.glassProminent)
                     .disabled(!valid || busy || !model.connected)
             }
         }
+    }
+
+    private var saveTitle: String {
+        if model.active { return "保存并重新开始" }
+        if model.guiding(.account) { return "保存并继续" }
+        return autoLogin && !password.isEmpty ? "保存到钥匙串" : "保存账号"
     }
 
     private var keptPassword: Bool {
@@ -490,7 +544,7 @@ struct BrowserSettingsView: View {
                 }
             }
             SaveBar(feedback: feedback, busy: busy) {
-                Button(model.active ? "保存并重新开始" : model.configuration.hasRuntimeSettings ? "保存" : "保存并继续") {
+                Button(model.active ? "保存并重新开始" : model.guiding(.browser) ? "保存并继续" : "保存") {
                     Task { await save() }
                 }
                 .buttonStyle(.glassProminent)
@@ -521,7 +575,7 @@ struct BrowserSettingsView: View {
             try await model.save([
                 "workers": workers, "headless": headless, "browser": browser,
                 "chrome_path": browser == "chrome" ? path.trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            ], restart: true)
+            ], restart: true, setupStep: .browser)
             feedback = "已保存"
         } catch {
             feedback = error.localizedDescription

@@ -203,6 +203,10 @@ def _stylesheet(t: ThemeTokens) -> str:
         border: 1px solid {light_border}; border-radius: 20px;
     }}
     HeaderCardWidget QLabel, CardWidget QLabel, SimpleCardWidget QLabel {{ color: {t.text}; }}
+    QLabel#updateNotes {{ color: {t.text}; font-size: 13px; font-weight: 400; }}
+    QLabel#sectionTitle {{ color: {t.text}; font-size: 16px; font-weight: 650; }}
+    QLabel#settingName {{ color: {t.text}; font-size: 14px; font-weight: 550; }}
+    QFrame#settingsFooter {{ background: {light_surface}; border-top: 1px solid {light_border}; }}
     QLabel#eyebrow {{ color: {t.accent}; font-size: 11px; font-weight: 700; letter-spacing: 1px; }}
     QLabel#pageTitle {{ color: {t.text}; font-size: 26px; font-weight: 700; }}
     QLabel#pageSubtitle, QLabel#muted {{ color: {t.text_muted}; }}
@@ -260,6 +264,13 @@ def _stylesheet(t: ThemeTokens) -> str:
     QPushButton:hover {{ background: {t.accent_soft}; }}
     QPushButton:pressed {{ padding-top: 8px; padding-bottom: 6px; }}
     QPushButton:disabled {{ color: {t.text_muted}; background: {t.surface_alt}; }}
+    QPushButton#modeChoice {{
+        background: {light_surface}; border: 1px solid {light_border};
+        padding: 0; border-radius: 17px;
+    }}
+    QPushButton#modeChoice:hover {{ background: {t.surface_alt}; border-color: {t.accent}; }}
+    QPushButton#modeChoice:checked {{ background: {t.accent_soft}; border-color: {t.accent}; }}
+    QPushButton#modeChoice:focus {{ border: 2px solid {t.accent_strong}; }}
     QToolButton {{ color: {t.text_muted}; border: none; border-radius: 11px; padding: 7px 9px; text-align: left; }}
     QToolButton:hover, QToolButton[active="true"], QPushButton[active="true"] {{ color: {t.accent_strong}; background: {t.accent_soft}; }}
     QToolButton#topIconButton {{ color: {t.text}; background: transparent; border: none; border-radius: 0; padding: 0; }}

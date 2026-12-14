@@ -136,6 +136,22 @@ struct AccountSettings {
     }
 }
 
+struct InitialSetup {
+    static let steps: [WorkspacePage] = [.browser, .account, .learning]
+    let remaining: [WorkspacePage]
+
+    init(_ config: WorkspaceConfiguration, _ account: AccountSettings) {
+        remaining = Self.steps.filter { page in
+            switch page {
+            case .browser: !config.hasRuntimeSettings
+            case .account: !account.configured
+            case .learning: !config.configured
+            default: false
+            }
+        }
+    }
+}
+
 enum LoginIntent: String, Identifiable {
     case study = "开始学习"
     case refresh = "同步学时"
@@ -312,7 +328,6 @@ final class WorkspaceModel: ObservableObject {
     private var refreshing = false
     private var restartAfterStop = false
     private var bootstrapping = false
-    private var didAutoStart = false
     private var goalEstimate = ProgressEstimate()
 
     var active: Bool { status == .running || status == .stopping }
@@ -341,7 +356,12 @@ final class WorkspaceModel: ObservableObject {
         if phase == "browser" { return "准备中" }
         return (taskStage?.rawValue ?? "准备") + "中"
     }
-    var canRun: Bool { connected && account.configured && configuration.configured }
+    var setup: InitialSetup { InitialSetup(configuration, account) }
+    var canRun: Bool { connected && setup.remaining.isEmpty }
+
+    func guiding(_ step: WorkspacePage) -> Bool {
+        connected && page == step && InitialSetup.steps.contains(step) && !setup.remaining.isEmpty
+    }
     var currentPhase: TrainingPhase? { TrainingPhase(rawValue: phase) }
     var focusWorker: WorkerSnapshot? {
         workers.values.filter(\.active).sorted { left, right in
@@ -410,16 +430,7 @@ final class WorkspaceModel: ObservableObject {
             connected = true
             status = .ready
             // Engine startup can finish after the user has navigated to settings.
-            if configuration.hasRuntimeSettings && account.configured && configuration.configured {
-                if !didAutoStart && !account.needsLoginChoice {
-                    didAutoStart = true
-                    await start(showDashboard: false)
-                }
-            } else if page == .dashboard {
-                if !configuration.hasRuntimeSettings { page = .browser }
-                else if !account.configured { page = .account }
-                else { page = .learning }
-            }
+            if page == .dashboard, let first = setup.remaining.first { page = first }
             Task { await checkForUpdate() }
         } catch {
             status = .failed
@@ -443,42 +454,48 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func save(_ patch: [String: Any], restart: Bool = false) async throws {
-        let wasConfigured = configuration.hasRuntimeSettings
+    private func advanceSetup() {
+        let reduce = configuration.reducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduce ? nil : Tide.pageSwitch) {
+            page = setup.remaining.first ?? .dashboard
+        }
+    }
+
+    func save(_ patch: [String: Any], restart: Bool = false, setupStep step: WorkspacePage? = nil) async throws {
+        let advance = step.map(guiding) == true
         _ = try await engine.request("config.set", ["config": patch])
         try await reloadConfiguration()
-        if !wasConfigured && configuration.hasRuntimeSettings && !account.configured {
-            page = .account
-        } else if !wasConfigured && configuration.hasRuntimeSettings && !configuration.configured {
-            page = .learning
-        } else if restart && active && status != .stopping {
+        if restart && active && status != .stopping {
             restartAfterStop = true
             await stop()
+        } else if advance && page == step {
+            advanceSetup()
         }
     }
 
     func saveAccount(username: String, password: String, autoLogin: Bool) async throws {
+        let advance = guiding(.account)
         account = AccountSettings(try await engine.request("account.save", [
             "username": username, "password": autoLogin ? password : "", "auto_login": autoLogin,
         ], timeout: 180))
         if active && status != .stopping {
             restartAfterStop = true
             await stop()
-        } else if !configuration.configured {
-            page = .learning
+        } else if advance && page == .account {
+            advanceSetup()
         }
     }
 
-    func start(showDashboard: Bool = true) async {
+    func start() async {
         guard !active, connected, !installationRequested else { return }
-        guard account.configured else { page = .account; return }
-        guard configuration.configured else { page = .learning; return }
-        if showDashboard { page = .dashboard }
+        if let next = setup.remaining.first { page = next; return }
+        page = .dashboard
         await requestLogin(for: .study)
     }
 
     func refresh() async {
         guard !active, connected, !installationRequested else { return }
+        guard configuration.hasRuntimeSettings else { page = .browser; return }
         guard account.configured else { page = .account; return }
         await requestLogin(for: .refresh)
     }

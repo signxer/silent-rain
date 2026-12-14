@@ -2,6 +2,22 @@ import XCTest
 @testable import MoistenNative
 
 final class WorkspaceTests: XCTestCase {
+    func testSetupResumesOnlyMissingSteps() {
+        var config = WorkspaceConfiguration()
+        var account = AccountSettings()
+        XCTAssertEqual(InitialSetup(config, account).remaining, [.browser, .account, .learning])
+        config.fields = ["workers": 3, "central_source": "required"]
+        XCTAssertEqual(InitialSetup(config, account).remaining, [.account])
+        account = AccountSettings(["username": "demo", "auto_login": false])
+        XCTAssertTrue(InitialSetup(config, account).remaining.isEmpty)
+        config.fields["mode"] = "manual"
+        XCTAssertEqual(InitialSetup(config, account).remaining, [.learning])
+        config.fields["manual_urls"] = ["https://u.ccb.com/course/"]
+        XCTAssertTrue(InitialSetup(config, account).remaining.isEmpty)
+        config.fields.removeValue(forKey: "workers")
+        XCTAssertEqual(InitialSetup(config, account).remaining, [.browser])
+    }
+
     func testParticleMorphRetargetsWithoutJumping() {
         let start = Date()
         let first = FluxMorph(target: .key, start: start, source: [.book: 1])

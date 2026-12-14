@@ -11,7 +11,6 @@ import urllib.request
 import platform
 import sys
 import threading
-import math
 from datetime import datetime
 
 # Keep the frozen GUI self-test isolated from actual accounts and settings.
@@ -21,56 +20,55 @@ if __name__ == "__main__" and sys.argv[1:] == ["--check-ui"]:
     os.environ["MOISTEN_DATA_DIR"] = _check_data.name
 
 from PySide6.QtCore import (
-    Qt, QThread, Signal, QSize, QPoint, QTimer, QEventLoop, QEvent,
-    QPropertyAnimation, QPauseAnimation, QParallelAnimationGroup, QSequentialAnimationGroup,
+    Qt, QThread, Signal, QSize, QPoint, QTimer, QEvent,
+    QPropertyAnimation, QParallelAnimationGroup,
     QEasingCurve, Property,
 )
 from PySide6.QtGui import (
     QColor, QIcon, QPainter, QPainterPath, QPen, QBrush, QFontMetrics, QLinearGradient,
-    QPalette,
+    QPalette, QShortcut, QKeySequence,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QFormLayout, QStackedWidget, QTableWidgetItem,
+    QStackedWidget, QTableWidgetItem,
     QHeaderView, QScrollArea, QFrame,
-    QDialog, QLabel, QGraphicsEffect, QGraphicsOpacityEffect,
-    QComboBox, QProgressBar, QSizePolicy,
+    QDialog, QLabel, QGraphicsEffect,
+    QSizePolicy,
 )
 
 from qfluentwidgets import (
     FluentIcon as FIF,
-    CardWidget, HeaderCardWidget, SimpleCardWidget,
-    PrimaryPushButton, PushButton, ToolButton, TransparentToolButton,
-    LineEdit, PasswordLineEdit, SpinBox, SwitchButton,
-    RadioButton, CheckBox,
-    TableWidget, ProgressBar, ProgressRing,
+    PrimaryPushButton, PushButton,
+    LineEdit, PasswordLineEdit, SpinBox, DoubleSpinBox,
+    CheckBox,
+    TableWidget, ProgressBar,
     PlainTextEdit,
     SubtitleLabel, BodyLabel, CaptionLabel, StrongBodyLabel,
-    TitleLabel, IconWidget,
     InfoBar, InfoBarPosition,
     Dialog,
-    NavigationInterface, NavigationItemPosition, NavigationWidget,
+    NavigationInterface, NavigationItemPosition,
 )
 
+from settings_qt import SettingsPage, LearningModes, Section, toggle, picker, horizontal, label, reveal
 from flux_qt import ParticleCard, TaskProgressRail
 from log_dock import LogDock
 from windows_update import download_package, stage_update, schedule_update
 from ui_theme import (
-    BrandMark, BrandNavigationWidget, PageHeader, StepBar, SurfaceCard,
+    BrandNavigationWidget, SurfaceCard,
     RoundedGradientProgressBar, apply_theme, normalize_theme_mode, style_moisten_dialog,
 )
 
 from main import (
-    AutoLearner, CONFIG_PATH, STORAGE_STATE_PATH, USER_CREDENTIALS_PATH,
+    AutoLearner, CONFIG_PATH, USER_CREDENTIALS_PATH,
     DEEPSEEK_DEFAULT_BASE_URL, DEEPSEEK_DEFAULT_MODEL, DeepSeekClient,
-    EXAM_DELAY_PER_QUESTION_LIMIT, EXAM_DELAY_MIN_DEFAULT, EXAM_DELAY_MAX_DEFAULT,
+    EXAM_DELAY_PER_QUESTION_LIMIT,
     _exam_delay_bounds,
     obfuscate_secret, deobfuscate_secret, init_debug_log, debug,
 )
 
 
 from learning_workflow import (
-    merge_config, parse_manual_urls, read_config, resolve_required_goal, run_learning, sync_hours,
+    merge_config, normalized_goals, parse_manual_urls, read_config, resolve_required_goal, run_learning, sync_hours,
 )
 
 
@@ -840,464 +838,41 @@ def _schedule_macos_relaunch(app_path, pid=None, popen=None) -> None:
         pass
 
 
-# ─── Welcome Screen（首启体验）────────────────────────────────────
-
-
-class WelcomeScreen(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._build_ui()
-        self._animate_entrance()
-
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(60, 50, 60, 50)
-        layout.setSpacing(16)
-        layout.setAlignment(Qt.AlignCenter)
-
-        self.lbl_icon = BrandMark(_get_resource_path("icon.png"), self)
-        self.lbl_icon.setFixedSize(72, 72)
-        layout.addWidget(self.lbl_icon, 0, Qt.AlignHCenter)
-
-        self.lbl_title = TitleLabel("润物 Moisten")
-        self.lbl_title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.lbl_title)
-
-        version = CaptionLabel(f"v{CURRENT_VERSION} · 桌面学习工作台")
-        version.setObjectName("statusPill")
-        version.setAlignment(Qt.AlignCenter)
-        layout.addWidget(version, 0, Qt.AlignHCenter)
-
-        self.lbl_sub = BodyLabel("集中管理学习目标、课程进度和运行日志")
-        self.lbl_sub.setObjectName("pageSubtitle")
-        self.lbl_sub.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.lbl_sub)
-
-        layout.addSpacing(16)
-
-        # 特性卡片
-        self._feat_cards = []
-        feats = [
-            ("自动模式", "按学时目标自动寻找课程学习，支持标签筛选与断点续学"),
-            ("手动模式", "粘贴专题班、训练营或课程 URL，精确学习"),
-            ("智能稳定", "视频卡住自动刷新重试 · 变更配置即停旧任务 · 学时查询节流"),
-        ]
-        for title, desc in feats:
-            card = HeaderCardWidget(self)
-            card.setBorderRadius(16)
-            card.setFixedWidth(440)
-            card.setTitle(title)
-            card.viewLayout.setContentsMargins(20, 8, 20, 12)
-            lb = BodyLabel(desc)
-            lb.setFixedHeight(28)
-            card.viewLayout.addWidget(lb)
-            layout.addWidget(card, 0, Qt.AlignHCenter)
-            self._feat_cards.append(card)
-
-        layout.addSpacing(16)
-
-        self.btn_start = PrimaryPushButton("  开始使用")
-        self.btn_start.setIcon(FIF.RIGHT_ARROW)
-        self.btn_start.setFixedSize(200, 40)
-        self.btn_start.clicked.connect(lambda: self.window().next_screen())
-        layout.addWidget(self.btn_start, 0, Qt.AlignHCenter)
-
-    def _animate_entrance(self):
-        """交错入场：图标→标题→副标题→特性卡片→按钮，逐项淡入"""
-        widgets = [self.lbl_icon, self.lbl_title, self.lbl_sub,
-                   *self._feat_cards, self.btn_start]
-        group = QSequentialAnimationGroup(self)
-        for i, w in enumerate(widgets):
-            effect = QGraphicsOpacityEffect(w)
-            w.setGraphicsEffect(effect)
-            effect.setOpacity(0.0)
-            anim = QPropertyAnimation(effect, b"opacity", w)
-            anim.setDuration(260)
-            anim.setStartValue(0.0)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            group.addAnimation(anim)
-            if i < len(widgets) - 1:
-                group.addAnimation(QPauseAnimation(70, group))
-        self._entrance_group = group
-        group.start()
-
-
-# ─── Config Screen ─────────────────────────────────────────────────
-
-
-class ConfigScreen(QWidget):
-    # 后台线程测试 DeepSeek 连接的结果（跨线程 → 主线程，QueuedConnection）
-    api_test_signal = Signal(bool, str)
-
-    def __init__(self, parent=None, section: str = "all", sidebar_mode: bool = False):
-        super().__init__(parent)
-        self.section = section
-        self.sidebar_mode = sidebar_mode
-        self._load_config()
-        self._build_ui()
-        self.api_test_signal.connect(self._finish_test_api)
-
-    def _load_config(self):
-        self._saved = {}
-        if os.path.exists(CONFIG_PATH):
-            try:
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    self._saved = json.load(f)
-            except:
-                pass
-
-    def _build_ui(self):
-        # 设置项会随功能增加而变多：整页放进滚动区，小窗口下也不会被裁切
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        # 只让滚动区/容器透明，避免影响卡片自身背景
-        scroll.setObjectName("configScroll")
-        scroll.setStyleSheet("#configScroll { border: none; background: transparent; }")
-        scroll.viewport().setStyleSheet("background: transparent;")
-        container = QWidget()
-        container.setObjectName("configContent")
-        container.setStyleSheet("#configContent { background: transparent; }")
-        scroll.setWidget(container)
-        root.addWidget(scroll)
-
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(40, 30, 40, 30)
-        layout.setSpacing(20)
-        layout.setAlignment(Qt.AlignTop)
-
-        title_map = {
-            "all": ("运行配置", "设置工作线程数、浏览器模式和考试自动答题"),
-            "runtime": ("运行与浏览器", "设置并行线程、浏览器和启动方式"),
-            "exam": ("考试设置", "配置训练营考试的自动答题能力"),
-            "appearance": ("外观与更新", "选择主题、调整动效并检查新版本"),
-        }
-        title, subtitle = title_map.get(self.section, title_map["all"])
-        layout.addWidget(PageHeader(title, subtitle))
-        self.step_bar = StepBar(["配置", "登录", "学习方式", "目标"], active=0)
-        self.step_bar.setVisible(not self.sidebar_mode)
-        layout.addWidget(self.step_bar)
-
-        layout.addSpacing(10)
-
-        # Workers card
-        workers_card = HeaderCardWidget(self)
-        workers_card.setTitle("工作线程数")
-        workers_card.setBorderRadius(16)
-        workers_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        w_layout = QHBoxLayout()
-        w_layout.setSpacing(12)
-        w_layout.setContentsMargins(0, 0, 0, 0)
-
+class RuntimePage(SettingsPage):
+    def __init__(self, win):
+        super().__init__(win, "runtime", "运行与浏览器", "控制并发数量、浏览器和窗口显示方式。")
+        runtime = Section("运行方式", FIF.SETTING)
         self.spin_workers = SpinBox()
         self.spin_workers.setRange(1, 20)
-        self.spin_workers.setValue(self._saved.get("workers", 5))
-        self.spin_workers.setFixedWidth(120)
-        w_layout.addWidget(self.spin_workers)
-        w_layout.addSpacing(4)
-        w_layout.addWidget(BodyLabel("个线程"))
-        w_layout.addSpacing(16)
-        w_hint = CaptionLabel("建议 3-10")
-        w_hint.setObjectName("muted")
-        w_layout.addWidget(w_hint)
-        w_layout.addStretch()
-        workers_card.viewLayout.addLayout(w_layout)
-        layout.addWidget(workers_card)
-
-        # Browser settings card (headless + engine merged)
-        browser_card = HeaderCardWidget(self)
-        browser_card.setTitle("浏览器设置")
-        browser_card.setBorderRadius(16)
-        # 卡片 viewLayout 是 QHBoxLayout：边距只设一次，内层归零（避免叠加）
-        browser_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        card_layout = QVBoxLayout()
-        card_layout.setSpacing(14)
-        card_layout.setContentsMargins(0, 0, 0, 0)
-
-        # 行标签统一宽度，让控件纵向对齐（避免文字挤在一起）
-        def _row_label(text):
-            lbl = BodyLabel(text)
-            lbl.setFixedWidth(92)
-            return lbl
-
-        # Row 1: Headless
-        row1 = QHBoxLayout()
-        row1.setSpacing(12)
-        self.switch_headless = SwitchButton()
-        self.switch_headless.setChecked(self._saved.get("headless", True))
-        self.switch_headless.setOnText("后台运行")
-        self.switch_headless.setOffText("显示浏览器")
-        row1.addWidget(_row_label("无头模式"))
-        row1.addWidget(self.switch_headless)
-        row1.addStretch()
-        card_layout.addLayout(row1)
-
-        # Row 2: Browser engine
-        default_browser = "chrome"  # 默认使用系统 Chrome
-        saved_browser = self._saved.get("browser", default_browser)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(12)
-        self.switch_browser = SwitchButton()
-        self.switch_browser.setChecked(saved_browser == "chrome")
-        self.switch_browser.setOnText("本地 Chrome")
-        self.switch_browser.setOffText("内置 Chromium")
-        row2.addWidget(_row_label("浏览器引擎"))
-        row2.addWidget(self.switch_browser)
-        row2.addStretch()
-        card_layout.addLayout(row2)
-
-        # 内置 Chromium 提示：首次使用自动下载（缩进与行对齐，避免拥挤）
-        browser_hint = CaptionLabel("  内置 Chromium 首次使用会自动下载（约200MB）；本地 Chrome 无需下载")
-        browser_hint.setObjectName("muted")
-        browser_hint.setWordWrap(True)
-        card_layout.addWidget(browser_hint)
-        card_layout.addSpacing(2)
-
-        # Row 3: Chrome path (only when using local Chrome)
-        self.chrome_path_widget = QWidget()
-        path_row = QHBoxLayout(self.chrome_path_widget)
-        path_row.setContentsMargins(0, 0, 0, 0)
-        path_row.setSpacing(8)
-        path_row.addWidget(_row_label("Chrome路径"))
+        self.spin_workers.setValue(win.cfg_workers)
+        self.spin_workers.setFixedWidth(134)
+        runtime.row("并发线程数", self.spin_workers, "可同时处理 1–20 个学习任务。")
+        self.headless = toggle(win.cfg_headless)
+        runtime.row("后台运行", self.headless, "自动登录时可隐藏浏览器窗口。")
+        self.body.addWidget(runtime)
+        browser = Section("浏览器", FIF.GLOBE)
+        self.source = picker([("chrome", "本地 Chrome"), ("chromium", "内置 Chromium")], win.cfg_browser)
+        browser.row("浏览器来源", self.source, "内置 Chromium 首次使用时会自动下载。")
         self.input_chrome_path = LineEdit()
-        self.input_chrome_path.setPlaceholderText("留空自动检测")
-        self.input_chrome_path.setText(self._saved.get("chrome_path", ""))
-        self.input_chrome_path.setFixedWidth(250)
-        self.input_chrome_path.setFixedHeight(32)  # 显式高度，避免输入框被裁切
-        path_row.addWidget(self.input_chrome_path)
+        self.input_chrome_path.setFixedWidth(225)
+        self.input_chrome_path.setText(win.cfg_chrome_path)
+        self.input_chrome_path.setPlaceholderText("自动查找")
+        browse = PushButton("选择…")
+        browse.clicked.connect(self._browse_chrome)
+        self.path_row = browser.row("Chrome 路径", horizontal(self.input_chrome_path, browse),
+                                    "留空时自动查找本机安装位置。")
+        self.path_row.setVisible(win.cfg_browser == "chrome")
+        self.source.currentItemChanged.connect(self._browser_changed)
+        self.body.addWidget(browser)
 
-        btn_browse = PushButton("浏览")
-        btn_browse.setFixedWidth(60)
-        btn_browse.setFixedHeight(32)
-        btn_browse.clicked.connect(self._browse_chrome)
-        path_row.addWidget(btn_browse)
-        path_row.addStretch()
-        card_layout.addWidget(self.chrome_path_widget)
-        self.chrome_path_widget.setVisible(saved_browser == "chrome")
+    def _browser_changed(self, value):
+        self.path_row.setVisible(value == "chrome")
+        reveal(self.path_row)
 
-        self.switch_browser.checkedChanged.connect(lambda checked: self.chrome_path_widget.setVisible(checked))
-
-        browser_card.viewLayout.addLayout(card_layout)
-        layout.addWidget(browser_card)
-
-        # Exam settings card (DeepSeek 自动答题)
-        exam_card = HeaderCardWidget(self)
-        exam_card.setTitle("考试自动答题（DeepSeek）")
-        exam_card.setBorderRadius(16)
-        exam_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        exam_layout = QVBoxLayout()
-        exam_layout.setSpacing(14)
-        exam_layout.setContentsMargins(0, 0, 0, 0)
-
-        row_exam_on = QHBoxLayout()
-        row_exam_on.setSpacing(12)
-        self.switch_exam = SwitchButton()
-        self.switch_exam.setChecked(bool(self._saved.get("exam_enabled", False)))
-        self.switch_exam.setOnText("自动答题")
-        self.switch_exam.setOffText("关闭")
-        row_exam_on.addWidget(_row_label("训练营考试"))
-        row_exam_on.addWidget(self.switch_exam)
-        row_exam_on.addStretch()
-        exam_layout.addLayout(row_exam_on)
-
-        row_key = QHBoxLayout()
-        row_key.setSpacing(12)
-        row_key.addWidget(_row_label("API Key"))
-        self.input_api_key = PasswordLineEdit()
-        self.input_api_key.setPlaceholderText("sk-...  （DeepSeek 开放平台申请）")
-        self.input_api_key.setText(deobfuscate_secret(self._saved.get("deepseek_api_key", "")))
-        self.input_api_key.setFixedWidth(320)
-        self.input_api_key.setFixedHeight(32)
-        row_key.addWidget(self.input_api_key)
-        row_key.addStretch()
-        exam_layout.addLayout(row_key)
-
-        row_model = QHBoxLayout()
-        row_model.setSpacing(12)
-        row_model.addWidget(_row_label("模型"))
-        self.input_model = LineEdit()
-        self.input_model.setPlaceholderText(DEEPSEEK_DEFAULT_MODEL)
-        self.input_model.setText(self._saved.get("deepseek_model", "") or DEEPSEEK_DEFAULT_MODEL)
-        self.input_model.setFixedWidth(180)
-        self.input_model.setFixedHeight(32)
-        row_model.addWidget(self.input_model)
-        row_model.addSpacing(6)
-        self.switch_thinking = SwitchButton()
-        self.switch_thinking.setChecked(bool(self._saved.get("deepseek_thinking", False)))
-        self.switch_thinking.setOnText("深度思考")
-        self.switch_thinking.setOffText("快速作答")
-        row_model.addWidget(self.switch_thinking)
-        row_model.addSpacing(10)
-        self.btn_test_api = PushButton("测试连接")
-        self.btn_test_api.setFixedWidth(84)
-        self.btn_test_api.setFixedHeight(32)
-        self.btn_test_api.clicked.connect(self._on_test_api)
-        row_model.addWidget(self.btn_test_api)
-        row_model.addStretch()
-        exam_layout.addLayout(row_model)
-
-        exam_hint = CaptionLabel(
-            "  开启后，训练营课程页里的「随堂测试」会用 DeepSeek 自动答题并提交；"
-            "考试记录只取一次，未通过会记录日志后继续下一门")
-        exam_hint.setObjectName("muted")
-        exam_hint.setWordWrap(True)
-        exam_layout.addWidget(exam_hint)
-
-        # 交卷节奏：AI 答题几乎瞬间完成，直接交卷会显得异常。
-        # 每题模拟耗时取区间内的随机值，交卷前等待「题量 × 该随机值」秒。
-        _delay_min, _delay_max = _exam_delay_bounds(
-            self._saved.get("exam_delay_min"), self._saved.get("exam_delay_max"))
-        row_delay = QHBoxLayout()
-        row_delay.setSpacing(12)
-        row_delay.addWidget(_row_label("交卷延时"))
-        self.spin_delay_min = SpinBox()
-        self.spin_delay_min.setRange(0, int(EXAM_DELAY_PER_QUESTION_LIMIT))
-        self.spin_delay_min.setValue(int(round(_delay_min)))
-        self.spin_delay_min.setFixedWidth(110)
-        row_delay.addWidget(self.spin_delay_min)
-        row_delay.addWidget(BodyLabel("~"))
-        self.spin_delay_max = SpinBox()
-        self.spin_delay_max.setRange(0, int(EXAM_DELAY_PER_QUESTION_LIMIT))
-        self.spin_delay_max.setValue(int(round(_delay_max)))
-        self.spin_delay_max.setFixedWidth(110)
-        row_delay.addWidget(self.spin_delay_max)
-        row_delay.addSpacing(4)
-        row_delay.addWidget(BodyLabel("秒/题"))
-        row_delay.addSpacing(16)
-        delay_hint = CaptionLabel("按题量随机延时后交卷，避免提交过快")
-        delay_hint.setObjectName("muted")
-        row_delay.addWidget(delay_hint)
-        row_delay.addStretch()
-        exam_layout.addLayout(row_delay)
-
-        delay_note = CaptionLabel(
-            "  每题耗时在该区间内随机取一个值，交卷前等待「题量 × 每题耗时」。"
-            "例如 20 题 × 10~20 秒 ≈ 等待 200~400 秒。填 0 则不延时。")
-        delay_note.setObjectName("muted")
-        delay_note.setWordWrap(True)
-        exam_layout.addWidget(delay_note)
-
-        self.lbl_exam_validation = CaptionLabel("")
-        self.lbl_exam_validation.setObjectName("muted")
-        exam_layout.addWidget(self.lbl_exam_validation)
-        self.switch_exam.checkedChanged.connect(self._validate_exam_settings)
-        self.input_api_key.textChanged.connect(lambda: self._validate_exam_settings())
-
-        exam_card.viewLayout.addLayout(exam_layout)
-        layout.addWidget(exam_card)
-
-        appearance_card = HeaderCardWidget(self)
-        appearance_card.setTitle("外观与动效")
-        appearance_card.setBorderRadius(16)
-        appearance_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        appearance_layout = QVBoxLayout()
-        appearance_layout.setContentsMargins(0, 0, 0, 0)
-        appearance_layout.setSpacing(12)
-        theme_row = QHBoxLayout()
-        theme_row.setSpacing(12)
-        theme_row.addWidget(BodyLabel("主题"))
-        self.combo_theme = QComboBox()
-        self.combo_theme.addItem("跟随系统", "auto")
-        self.combo_theme.addItem("浅色", "light")
-        self.combo_theme.addItem("深色", "dark")
-        saved_theme = normalize_theme_mode(self._saved.get("theme_mode", "auto"))
-        self.combo_theme.setCurrentIndex(self.combo_theme.findData(saved_theme))
-        self.combo_theme.setFixedWidth(150)
-        self.combo_theme.currentIndexChanged.connect(self._on_appearance_changed)
-        theme_row.addWidget(self.combo_theme)
-        theme_row.addStretch()
-        appearance_layout.addLayout(theme_row)
-        motion_row = QHBoxLayout()
-        motion_row.setSpacing(12)
-        motion_row.addWidget(BodyLabel("动效"))
-        self.switch_reduced_motion = SwitchButton()
-        self.switch_reduced_motion.setChecked(bool(self._saved.get("reduced_motion", False)))
-        self.switch_reduced_motion.setOnText("减少")
-        self.switch_reduced_motion.setOffText("标准")
-        self.switch_reduced_motion.checkedChanged.connect(self._on_appearance_changed)
-        motion_row.addWidget(self.switch_reduced_motion)
-        motion_hint = CaptionLabel("减少页面切换和进度动画")
-        motion_hint.setObjectName("muted")
-        motion_row.addWidget(motion_hint)
-        motion_row.addStretch()
-        appearance_layout.addLayout(motion_row)
-        appearance_card.viewLayout.addLayout(appearance_layout)
-        layout.addWidget(appearance_card)
-        if self.section == "appearance":
-            updates = SurfaceCard()
-            row = QHBoxLayout(updates)
-            row.setContentsMargins(18, 14, 18, 14)
-            row.addWidget(BrandMark(_get_resource_path("icon.png")))
-            row.addWidget(StrongBodyLabel(f"润物 Moisten   ·   v{CURRENT_VERSION}"))
-            row.addStretch()
-            check = PushButton("检查更新")
-            check.clicked.connect(lambda: self.window().screen_dashboard._check_update_manual())
-            row.addWidget(check)
-            layout.addWidget(updates)
-
-        self._section_widgets = {
-            "runtime": (workers_card, browser_card),
-            "exam": (exam_card,),
-            "appearance": (appearance_card,),
-        }
-        if self.sidebar_mode and self.section in self._section_widgets:
-            visible = set(self._section_widgets[self.section])
-            for card in (workers_card, browser_card, exam_card, appearance_card):
-                card.setVisible(card in visible)
-
-        layout.addStretch()
-
-        # 首次向导仍保留“开始/继续”；侧栏外观设置采用控件变更即保存，
-        # 不再放置一个会让用户误以为需要提交的底部按钮。
-        self.btn_start = None
-        if not (self.sidebar_mode and self.section == "appearance"):
-            self.btn_start = PrimaryPushButton("  保存" if self.sidebar_mode else "  开始")
-            self.btn_start.setIcon(FIF.SAVE if self.sidebar_mode else FIF.PLAY)
-            self.btn_start.setFixedSize(160, 40)
-            self.btn_start.clicked.connect(self._on_start)
-            btn_layout = QHBoxLayout()
-            btn_layout.addStretch()
-            btn_layout.addWidget(self.btn_start)
-            btn_layout.addStretch()
-            layout.addLayout(btn_layout)
-
-    def _validate_exam_settings(self):
-        if self.switch_exam.isChecked() and not self.input_api_key.text().strip():
-            self.lbl_exam_validation.setText("开启自动答题后需要填写 DeepSeek API Key；留空则学习时跳过考试。")
-        else:
-            self.lbl_exam_validation.setText("")
-
-    def _on_appearance_changed(self, *_args):
-        """外观侧栏即时保存并立即预览，不触发学习任务重启。"""
-        if not hasattr(self, "combo_theme") or not hasattr(self, "switch_reduced_motion"):
-            return
-        mode = normalize_theme_mode(self.combo_theme.currentData() or "auto")
-        reduced_motion = self.switch_reduced_motion.isChecked()
-        try:
-            cfg = {}
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            cfg["theme_mode"] = mode
-            cfg["reduced_motion"] = reduced_motion
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except Exception:
-            # 主题预览仍然生效；下次进入页面会从现有配置重新读取。
-            pass
-        win = self.window()
-        win.cfg_theme_mode = mode
-        win.cfg_reduced_motion = reduced_motion
-        dashboard = getattr(win, "screen_dashboard", None)
-        if dashboard is not None and hasattr(dashboard, "set_motion_enabled"):
-            dashboard.set_motion_enabled(not reduced_motion)
-        apply_theme(QApplication.instance(), mode)
+    def save(self):
+        source = self.source.currentRouteKey()
+        self.commit(dict(workers=self.spin_workers.value(), headless=self.headless.isChecked(),
+                         browser=source, chrome_path=self.input_chrome_path.text().strip() if source == "chrome" else ""))
 
     def _browse_chrome(self):
         from PySide6.QtWidgets import QFileDialog
@@ -1315,9 +890,66 @@ class ConfigScreen(QWidget):
         if path:
             self.input_chrome_path.setText(path)
 
+
+class ExamPage(SettingsPage):
+    api_test_signal = Signal(bool, str)
+
+    def __init__(self, win):
+        super().__init__(win, "exam", "考试答题", "管理 DeepSeek 连接、答题方式和交卷等待时间。")
+        model = Section("自动答题", FIF.ROBOT)
+        self.enabled_switch = toggle(win.cfg_exam_enabled)
+        model.row("考试自动答题", self.enabled_switch, "关闭后，学习时会跳过考试。")
+        self.input_api_key = PasswordLineEdit()
+        self.input_api_key.setFixedWidth(240)
+        self._key_hint()
+        self.btn_test_api = PushButton("测试连接")
+        self.btn_test_api.clicked.connect(self._on_test_api)
+        model.row("DeepSeek API Key", horizontal(self.input_api_key, self.btn_test_api))
+        self.input_model = LineEdit()
+        self.input_model.setFixedWidth(240)
+        self.input_model.setText(win.cfg_deepseek_model)
+        model.row("模型", self.input_model)
+        self.switch_thinking = toggle(win.cfg_deepseek_thinking)
+        model.row("深度思考", self.switch_thinking, "开启后回答可能需要更长时间。")
+        self.body.addWidget(model)
+        time = Section("交卷等待", FIF.STOP_WATCH)
+        self.spin_delay_min, self.spin_delay_max = DoubleSpinBox(), DoubleSpinBox()
+        for spin, value in ((self.spin_delay_min, win.cfg_exam_delay_min), (self.spin_delay_max, win.cfg_exam_delay_max)):
+            spin.setRange(0, int(EXAM_DELAY_PER_QUESTION_LIMIT))
+            spin.setValue(value)
+            spin.setFixedWidth(120)
+        time.row("每题等待范围", horizontal(self.spin_delay_min, label("至"), self.spin_delay_max, label("秒")),
+                 "按题量计算整场交卷等待时间。")
+        self.body.addWidget(time)
+        self.api_test_signal.connect(self._finish_test_api)
+
+    def _key_hint(self):
+        self.input_api_key.setPlaceholderText("已保存，留空保留原密钥" if self.window().cfg_deepseek_api_key else "请输入 API Key")
+
+    def save(self):
+        key = self.input_api_key.text().strip()
+        if self.enabled_switch.isChecked() and not (key or self.window().cfg_deepseek_api_key):
+            self.feedback.setText("请先填写 DeepSeek API Key。")
+            self.input_api_key.setFocus()
+            return
+        if self.spin_delay_min.value() > self.spin_delay_max.value():
+            self.feedback.setText("最短等待时间不能超过最长等待时间。")
+            return
+        low, high = _exam_delay_bounds(self.spin_delay_min.value(), self.spin_delay_max.value())
+        self.spin_delay_min.setValue(low)
+        self.spin_delay_max.setValue(high)
+        patch = dict(exam_enabled=self.enabled_switch.isChecked(), deepseek_thinking=self.switch_thinking.isChecked(),
+                     deepseek_model=self.input_model.text().strip() or DEEPSEEK_DEFAULT_MODEL,
+                     deepseek_base_url=DEEPSEEK_DEFAULT_BASE_URL, exam_delay_min=low, exam_delay_max=high)
+        if key:
+            patch["deepseek_api_key"] = obfuscate_secret(key)
+        if self.commit(patch):
+            self.input_api_key.clear()
+            self._key_hint()
+
     def _on_test_api(self):
         """后台线程测试 DeepSeek API Key 是否可用"""
-        api_key = self.input_api_key.text().strip()
+        api_key = self.input_api_key.text().strip() or self.window().cfg_deepseek_api_key
         model = self.input_model.text().strip() or DEEPSEEK_DEFAULT_MODEL
         thinking = self.switch_thinking.isChecked()
         if not api_key:
@@ -1363,180 +995,139 @@ class ConfigScreen(QWidget):
             InfoBar.error("连接失败", message, parent=self,
                           position=InfoBarPosition.TOP, duration=6000)
 
-    def _on_start(self):
-        workers = self.spin_workers.value()
-        headless = self.switch_headless.isChecked()
-        browser = "chrome" if self.switch_browser.isChecked() else "chromium"
-        chrome_path = self.input_chrome_path.text().strip() if self.switch_browser.isChecked() else ""
-        exam_enabled = self.switch_exam.isChecked()
-        api_key = self.input_api_key.text().strip()
-        model = self.input_model.text().strip() or DEEPSEEK_DEFAULT_MODEL
-        thinking = self.switch_thinking.isChecked()
-        delay_min, delay_max = _exam_delay_bounds(
-            self.spin_delay_min.value(), self.spin_delay_max.value())
-        # 夹紧后回写控件，避免界面上留着保存后被规范化的非法值
-        self.spin_delay_min.setValue(int(round(delay_min)))
-        self.spin_delay_max.setValue(int(round(delay_max)))
-        if exam_enabled and not api_key:
-            InfoBar.warning("提示", "已开启考试自动答题，但未填写 DeepSeek API Key", parent=self,
-                            position=InfoBarPosition.TOP, duration=4000)
-        try:
-            cfg = {}
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            cfg["workers"] = workers
-            cfg["headless"] = headless
-            cfg["browser"] = browser
-            cfg["chrome_path"] = chrome_path
-            cfg["exam_enabled"] = exam_enabled
-            cfg["deepseek_model"] = model
-            cfg["deepseek_thinking"] = thinking
-            cfg["exam_delay_min"] = delay_min
-            cfg["exam_delay_max"] = delay_max
-            cfg["deepseek_base_url"] = DEEPSEEK_DEFAULT_BASE_URL
-            cfg["theme_mode"] = self.combo_theme.currentData() or "auto"
-            cfg["reduced_motion"] = self.switch_reduced_motion.isChecked()
-            if api_key:
-                cfg["deepseek_api_key"] = obfuscate_secret(api_key)
-            elif not exam_enabled:
-                cfg.pop("deepseek_api_key", None)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except:
-            pass
-        win = self.window()
-        win.cfg_workers = workers
-        win.cfg_headless = headless
-        win.cfg_browser = browser
-        win.cfg_chrome_path = chrome_path
-        win.cfg_exam_enabled = exam_enabled
-        win.cfg_deepseek_api_key = api_key
-        win.cfg_deepseek_model = model
-        win.cfg_deepseek_thinking = thinking
-        win.cfg_exam_delay_min = delay_min
-        win.cfg_exam_delay_max = delay_max
-        win.cfg_theme_mode = self.combo_theme.currentData() or "auto"
-        win.cfg_reduced_motion = self.switch_reduced_motion.isChecked()
-        apply_theme(QApplication.instance(), win.cfg_theme_mode)
-        if self.sidebar_mode or getattr(win, "_settings_mode", False):
-            win.return_to_dashboard(restart=True)
-            return
-        win.next_screen()
 
-
-# ─── Login Screen ──────────────────────────────────────────────────
-
-
-class LoginScreen(QWidget):
-    def __init__(self, parent=None, sidebar_mode: bool = False):
+class UpdatePrompt(QDialog):
+    """Window-modal, with bounded release notes even on short displays."""
+    def __init__(self, parent, latest, notes):
         super().__init__(parent)
-        self.sidebar_mode = sidebar_mode
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle("软件更新")
+        self.setMinimumWidth(450)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(12)
+        layout.addWidget(label(f"发现新版本 v{latest}", "cardTitle"))
+        layout.addWidget(label(f"当前版本 v{CURRENT_VERSION}"))
+        if notes:
+            text = label(str(notes), "updateNotes", True)
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            text.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setWidget(text)
+            text.setAutoFillBackground(False)
+            scroll.setFixedHeight(min(240, max(36, text.heightForWidth(380) + 8)))
+            layout.addWidget(scroll)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.cancelButton = PushButton("稍后")
+        self.yesButton = PrimaryPushButton("立即更新")
+        self.cancelButton.clicked.connect(self.reject)
+        self.yesButton.clicked.connect(self.accept)
+        buttons.addWidget(self.cancelButton)
+        buttons.addWidget(self.yesButton)
+        layout.addLayout(buttons)
+        style_moisten_dialog(self)
+
+
+class AppearancePage(SettingsPage):
+    def __init__(self, win):
+        super().__init__(win, "appearance", "外观与更新", "选择显示方式并管理软件更新。")
+        appearance = Section("外观与动效", FIF.PALETTE)
+        self.theme = picker([("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色")], win.cfg_theme_mode)
+        appearance.row("主题", self.theme)
+        self.reduced = toggle(win.cfg_reduced_motion)
+        appearance.row("减少动态效果", self.reduced, "静止粒子光场，关闭课程轮播和位移动效。")
+        self.body.addWidget(appearance)
+        updates = Section("软件更新", FIF.DOWNLOAD)
+        self.check_button = PushButton("检查更新")
+        self.check_button.setMinimumWidth(112)
+        self.check_button.clicked.connect(lambda: win._check_update(manual=True))
+        updates.row(f"当前版本 {CURRENT_VERSION}", self.check_button, "Windows 64 位 · x64")
+        self.check_status = label("", "cardMeta", True)
+        self.check_status.hide()
+        updates.body.addWidget(self.check_status)
+        self.body.addWidget(updates)
+        shortcuts = Section("快捷键", FIF.IOT)
+        for title, keys in (("开始学习", "Ctrl + Enter"), ("同步学时", "Ctrl + R"), ("运行日志", "Ctrl + Alt + L")):
+            shortcuts.row(title, label(keys, "metricLabel"))
+        self.body.addWidget(shortcuts)
+        self.theme.currentItemChanged.connect(self.save)
+        self.reduced.checkedChanged.connect(self.save)
+
+    def show_check_status(self, message, *, busy=False):
+        self.check_button.setText("检查中…" if busy else "检查更新")
+        self.check_button.setEnabled(not busy)
+        self.check_status.setText(message)
+        self.check_status.show()
+
+    def save(self, *_):
+        win = self.window()
+        mode, reduced = self.theme.currentRouteKey(), self.reduced.isChecked()
+        try:
+            merge_config(CONFIG_PATH, dict(theme_mode=mode, reduced_motion=reduced))
+        except OSError as exc:
+            InfoBar.error("无法保存外观", str(exc), parent=self)
+            return
+        win.cfg_theme_mode, win.cfg_reduced_motion = mode, reduced
+        win.screen_dashboard.set_motion_enabled(not reduced)
+        self.ribbon.sync_motion()
+        apply_theme(QApplication.instance(), mode)
+
+
+class LoginScreen(SettingsPage):
+    def __init__(self, win):
+        super().__init__(win, "account", "账号与登录", "设置登录方式并复用已保存的浏览器会话。")
         self._load_creds()
-        self._build_ui()
+        section = Section("学习账号", FIF.PEOPLE)
+        self.input_user = LineEdit()
+        self.input_user.setFixedWidth(280)
+        self.input_user.setText(self._saved_user)
+        self.input_user.setPlaceholderText("请输入账号")
+        section.row("统一认证账号", self.input_user)
+        self.login_mode = picker([("auto", "自动登录"), ("manual", "手动登录")],
+                                 "auto" if win.cfg_auto_login else "manual")
+        section.row("登录方式", self.login_mode, "手动登录时，请在浏览器中完成登录。")
+        self.input_pass = PasswordLineEdit()
+        self.input_pass.setFixedWidth(280)
+        self.pass_row = section.row("密码", self.input_pass, "保存时优先使用 Windows 凭据管理器。")
+        self.pass_row.setVisible(win.cfg_auto_login)
+        self.body.addWidget(section)
+        self.input_pass.textChanged.connect(self.validate)
+        self.input_user.textChanged.connect(self._password_hint)
+        self._password_hint()
+        self.login_mode.currentItemChanged.connect(self._toggle_password)
+        self.input_pass.returnPressed.connect(self.primary.click)
+        self.input_user.returnPressed.connect(lambda: self.input_pass.setFocus() if self.login_mode.currentRouteKey() == "auto" else self.primary.click())
+
+    def _toggle_password(self, mode):
+        self.pass_row.setVisible(mode == "auto")
+        self.validate()
+        reveal(self.pass_row)
+
+    def validate(self, *_):
+        name = self.input_user.text().strip()
+        saved = self._has_password and name == self._saved_user
+        self.primary.setEnabled(bool(name and (saved or self.input_pass.text() or self.login_mode.currentRouteKey() == "manual")))
 
     def _load_creds(self):
         data = read_config(USER_CREDENTIALS_PATH)
         self._saved_user = data.get("username", "")
         self._has_password = bool(data.get("password") or data.get("keychain"))
 
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(40, 30, 40, 30)
-        layout.setSpacing(20)
-        layout.setAlignment(Qt.AlignTop)
-
-        title = "账号登录" if self.sidebar_mode else "用户登录"
-        subtitle = "管理账号、登录方式和当前会话" if self.sidebar_mode else "输入统一认证账号密码"
-        layout.addWidget(PageHeader(title, subtitle))
-        self.step_bar = StepBar(["配置", "登录", "学习方式", "目标"], active=1)
-        self.step_bar.setVisible(not self.sidebar_mode)
-        layout.addWidget(self.step_bar)
-
-        layout.addSpacing(10)
-
-        # Account card
-        account_card = HeaderCardWidget(self)
-        account_card.setTitle("账号信息")
-        account_card.setBorderRadius(16)
-        a_layout = QFormLayout()
-        a_layout.setSpacing(16)
-        a_layout.setContentsMargins(0, 8, 0, 8)
-
-        self.input_user = LineEdit()
-        self.input_user.setText(self._saved_user)
-        self.input_user.setPlaceholderText("请输入账号")
-        a_layout.addRow("账号", self.input_user)
-
-        self.input_pass = LineEdit()
-        self.input_user.textChanged.connect(self._password_hint)
-        self._password_hint()
-        self.input_pass.setEchoMode(LineEdit.Password)
-        a_layout.addRow("密码", self.input_pass)
-
-        account_card.viewLayout.addLayout(a_layout)
-        layout.addWidget(account_card)
-
-        # Mode card
-        mode_card = HeaderCardWidget(self)
-        mode_card.setTitle("登录方式")
-        mode_card.setBorderRadius(16)
-        m_layout = QHBoxLayout()
-        m_layout.setSpacing(20)
-        m_layout.setContentsMargins(0, 8, 0, 8)
-
-        self.radio_auto = RadioButton("自动登录")
-        self.radio_manual = RadioButton("手动登录")
-        auto = bool(read_config(CONFIG_PATH).get("auto_login", True))
-        self.radio_auto.setChecked(auto)
-        self.radio_manual.setChecked(not auto)
-        self.input_pass.setEnabled(auto)
-        self.radio_auto.toggled.connect(self.input_pass.setEnabled)
-        m_layout.addWidget(self.radio_auto)
-        m_layout.addWidget(self.radio_manual)
-        m_layout.addStretch()
-        mode_card.viewLayout.addLayout(m_layout)
-        layout.addWidget(mode_card)
-
-        # Status
-        self.lbl_status = BodyLabel("")
-        self.lbl_status.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.lbl_status)
-
-        layout.addStretch()
-
-        # Button
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        self.btn_login = PrimaryPushButton("  保存并重新登录" if self.sidebar_mode else "  登录")
-        self.btn_login.setIcon(FIF.PEOPLE)
-        self.btn_login.setFixedSize(160, 40)
-        self.btn_login.clicked.connect(self._on_login)
-        btn_layout.addWidget(self.btn_login)
-        btn_layout.addStretch()
-        layout.addLayout(btn_layout)
-
-        self.input_pass.returnPressed.connect(self._on_login)
-
     def _password_hint(self):
+        self.validate()
         stored = self._has_password and self.input_user.text().strip() == self._saved_user
         self.input_pass.setPlaceholderText("已保存，留空保留原密码" if stored else "请输入密码")
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        # 首次设置向导和侧栏共用账号，但两个表单在首次保存前就已创建。
-        if self.sidebar_mode and self.window().cfg_username != self._saved_user:
-            self._load_creds()
-            self.input_user.setText(self._saved_user)
-            self.input_pass.clear()
-            self.radio_auto.setChecked(self.window().cfg_auto_login)
-            self.radio_manual.setChecked(not self.window().cfg_auto_login)
-            self._password_hint()
-
-    def _on_login(self):
+    def save(self):
+        if self.window().settings_locked():
+            return
+        guiding = bool(self.window().pending_setup())
         username = self.input_user.text().strip()
         password = self.input_pass.text()
-        auto = self.radio_auto.isChecked()
+        auto = self.login_mode.currentRouteKey() == "auto"
 
         if not username:
             InfoBar.warning("提示", "请输入账号", parent=self, position=InfoBarPosition.TOP)
@@ -1550,7 +1141,7 @@ class LoginScreen(QWidget):
             return
 
         try:
-            if not keep and not AutoLearner().save_user_credentials(username, password):
+            if not keep and not AutoLearner().save_user_credentials(username, password, quiet=True):
                 raise OSError("未能保存账号")
             merge_config(CONFIG_PATH, {"auto_login": auto})
         except OSError as exc:
@@ -1566,711 +1157,156 @@ class LoginScreen(QWidget):
         self._load_creds()
         self._password_hint()
         win.cfg_auto_login = auto
-        self.lbl_status.setText("账号已保存，正在重新启动学习…" if self.sidebar_mode else "账号已保存，正在进入学习设置…")
-        if self.sidebar_mode:
-            win.return_to_dashboard(restart=True)
-        else:
-            win.next_screen()
+        win.has_password = self._has_password
+
+        self.sync_actions()
+        self.feedback.setText("账号已保存")
+        win.after_save("account", guiding)
 
 
-# ─── Goal Screen ───────────────────────────────────────────────────
+class GoalControls(Section):
+    def __init__(self, title, icon, source, mode, amount):
+        super().__init__(title, icon)
+        self.source = picker([("disabled", "跳过"), ("required", "应训学时"), ("custom", "自定义")], source)
+        self.row("目标来源", self.source)
+        self.mode = picker([("target", "总目标"), ("remain", "追加学时")], mode)
+        self.mode_row = self.row("目标方式", self.mode, "总目标包含已训学时，追加学时从本次开始计算。")
+        self.amount = DoubleSpinBox()
+        self.amount.setDecimals(2)
+        self.amount.setRange(0, 99999)
+        self.amount.setValue(amount)
+        self.amount.setFixedWidth(154)
+        self.value_row = self.row("目标学时", self.amount, "请输入大于 0 的学时数。")
+        self.required = label("登录后从学习中心读取该类别的应训学时。", "cardMeta", True)
+        self.body.addWidget(self.required)
+        self.source.currentItemChanged.connect(self.change)
+        self.change(source)
+
+    def change(self, source):
+        self.mode_row.setVisible(source != "disabled")
+        self.value_row.setVisible(source == "custom")
+        self.required.setVisible(source == "required")
+        reveal(self.value_row if source == "custom" else self.required)
+
+    def values(self):
+        source = self.source.currentRouteKey()
+        return (source != "disabled", self.amount.value() if source == "custom" else 0,
+                self.mode.currentRouteKey(), source)
 
 
-class GoalScreen(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
+class GoalScreen(SettingsPage):
+    def __init__(self, win):
+        super().__init__(win, "learning", "学习设置", "按培训目标安排课程，或直接学习指定链接。")
         self._load_goal()
-        self._build_ui()
+        self.mode = LearningModes(win.cfg_mode)
+        self.body.addWidget(self.mode)
+        self.auto = QWidget(self.content)
+        stack = QVBoxLayout(self.auto)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(12)
+        stop = Section("达到目标时的停止依据", FIF.STOP_WATCH)
+        self.stop_mode = picker([("network", "平台学时（联网）"), ("internal", "程序内部计数")], self._saved_stop_mode)
+        stop.body.addWidget(self.stop_mode)
+        stop.body.addWidget(label("平台学时可能延迟更新，按平台停止可能多学。内部计数从本次起始学时累加，整门课程完成后计入采集到的学时。最终以平台为准。", "cardMeta", True))
+        stack.addWidget(stop)
+        self.goals = []
+        for key, title, icon in (("central", "集中培训", FIF.PEOPLE), ("online", "网络自学", FIF.BOOK_SHELF)):
+            source = getattr(self, f"_saved_{key}_source") if getattr(self, f"_saved_{key}_on") else "disabled"
+            goal = GoalControls(title, icon, source, getattr(self, f"_saved_{key}_mode"), getattr(self, f"_saved_{key}"))
+            stack.addWidget(goal)
+            self.goals.append(goal)
+            goal.source.currentItemChanged.connect(self.validate)
+            goal.amount.valueChanged.connect(self.validate)
+        self.body.addWidget(self.auto)
+        self.manual = Section("学习链接", FIF.LINK)
+        self.manual.body.addWidget(label("每行一个链接，支持课程、专题班、训练营、频道学习页和考试。", "cardMeta", True))
+        self.urls = PlainTextEdit()
+        self.urls.setPlaceholderText("粘贴学习链接…")
+        self.urls.setPlainText("\n".join(win.cfg_manual_urls))
+        self.urls.setMinimumHeight(176)
+        self.manual.body.addWidget(self.urls)
+        self.summary = label("", "heroKicker", True)
+        self.manual.body.addWidget(self.summary)
+        self.body.addWidget(self.manual)
+        self.secondary = PushButton("保存")
+        self.actions.insertWidget(1, self.secondary)
+        self.secondary.clicked.connect(lambda: self.save(False))
+        self.mode.currentItemChanged.connect(self.change_mode)
+        self.urls.textChanged.connect(self.validate)
+        self.change_mode(win.cfg_mode)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if hasattr(self, "step_bar"):
-            self.step_bar.setVisible(not getattr(self.window(), "_settings_mode", False))
-        # 模式互斥切换会清空另一模式的目标配置，进入时重新读取并刷新控件，
-        # 避免显示切换前的旧值（A14）
-        self._load_goal()
+    def change_mode(self, mode):
+        self.auto.setVisible(mode == "auto")
+        self.manual.setVisible(mode == "manual")
+        self.validate()
+        reveal(self.auto if mode == "auto" else self.manual)
+
+    def validate(self, *_):
+        lines, urls, counts = parse_manual_urls(self.urls.toPlainText())
+        summary = [f"{name} {n}" for name, n in counts.items() if n]
+        if len(lines) > len(urls):
+            summary.append(f"忽略 {len(lines) - len(urls)} 条无效链接")
+        self.summary.setText("  ·  ".join(summary) or "等待添加链接")
+        manual = self.mode.currentRouteKey() == "manual"
+        fields = [goal.values() for goal in self.goals]
+        valid = manual or all(source != "custom" or value > 0 for _, value, _, source in fields)
+        ready = bool(urls) if manual else any(on for on, *_ in fields)
+        guiding = bool(self.window().pending_setup())
+        self.secondary.setEnabled(valid and (ready or not guiding))
+        if not self.window().task_active():
+            if not ready and guiding:
+                self.feedback.setText("请添加有效链接。" if manual else "请选择至少一项目标。")
+            elif not valid:
+                self.feedback.setText("自定义学时需大于 0。")
+            else:
+                self.feedback.clear()
+        self.primary.setEnabled(valid and ready and not self.window().pending_setup(refresh=True))
+
+    def save(self, start=True):
+        win = self.window()
+        if win.settings_locked():
+            return
+        guiding = bool(win.pending_setup())
+        central, online = (goal.values() for goal in self.goals)
         try:
-            self.stop_mode.setCurrentIndex(int(self._saved_stop_mode == "internal"))
-            self.switch_central.setChecked(self._saved_central_on)
-            self.spin_central.setValue(int(self._saved_central))
-            self.switch_online.setChecked(self._saved_online_on)
-            self.spin_online.setValue(int(self._saved_online))
-            self.radio_central_remain.setChecked(self._saved_central_mode == "remain")
-            self.radio_central_target.setChecked(self._saved_central_mode != "remain")
-            self.radio_online_remain.setChecked(self._saved_online_mode == "remain")
-            self.radio_online_target.setChecked(self._saved_online_mode != "remain")
-            self.radio_central_required.setChecked(self._saved_central_source == "required")
-            self.radio_central_custom.setChecked(self._saved_central_source != "required")
-            self.radio_online_required.setChecked(self._saved_online_source == "required")
-            self.radio_online_custom.setChecked(self._saved_online_source != "required")
-            self._sync_central_source()
-            self._sync_online_source()
-            self.central_goal_widget.setVisible(self._saved_central_on)
-            self.online_goal_widget.setVisible(self._saved_online_on)
-        except Exception:
-            pass
-        if hasattr(self, "btn_next"):
-            settings_mode = getattr(self.window(), "_settings_mode", False)
-            self.btn_next.setText("  保存" if settings_mode else "  继续")
-            self.btn_next.setIcon(FIF.SAVE if settings_mode else FIF.RIGHT_ARROW)
+            self._on_done(*central[:3], *online[:3], central[3], online[3],
+                          self.stop_mode.currentRouteKey(), mode=self.mode.currentRouteKey(),
+                          urls=parse_manual_urls(self.urls.toPlainText())[1])
+        except (OSError, ValueError) as exc:
+            self.feedback.setText(f"保存失败，{exc}")
+            return
+        win._load_saved_config()
+        win.after_save("learning", guiding, start)
+        self.sync_actions()
+        self.feedback.setText("已保存")
 
     def _load_goal(self):
-        self._saved_stop_mode = "network"
-        self._saved_central = 0
-        self._saved_online = 0
-        self._saved_central_on = False
-        self._saved_online_on = False
-        self._saved_central_mode = "target"  # target/remain
-        self._saved_online_mode = "target"
-        self._saved_central_source = "custom"  # custom/required
-        self._saved_online_source = "custom"
-        if os.path.exists(CONFIG_PATH):
-            try:
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                self._saved_stop_mode = cfg.get("goal_stop_mode", "network")
-                self._saved_central = cfg.get("central_goal", 0)
-                self._saved_online = cfg.get("online_goal", 0)
-                self._saved_central_mode = cfg.get("central_mode", "target")
-                self._saved_online_mode = cfg.get("online_mode", "target")
-                self._saved_central_source = cfg.get("central_source", "custom")
-                self._saved_online_source = cfg.get("online_source", "custom")
-                # 开关状态优先用显式字段：自动识别应训时长时，数值要等登录后才知道
-                self._saved_central_on = bool(cfg.get("central_enabled", self._saved_central > 0))
-                self._saved_online_on = bool(cfg.get("online_enabled", self._saved_online > 0))
-                # 向后兼容旧格式
-                if cfg.get("study_goal", 0) > 0:
-                    old_goal = cfg["study_goal"]
-                    if cfg.get("goal_type") == "central":
-                        self._saved_central = old_goal
-                        self._saved_central_on = True
-                    else:
-                        self._saved_online = old_goal
-                        self._saved_online_on = True
-            except:
-                pass
-
-    def _build_ui(self):
-        frame = QVBoxLayout(self)
-        frame.setContentsMargins(0, 0, 0, 14)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        content = QWidget()
-        scroll.setWidget(content)
-        frame.addWidget(scroll)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 15, 32, 10)
-        layout.setSpacing(8)
-        layout.setAlignment(Qt.AlignTop)
-
-        layout.addWidget(PageHeader("学习目标", "分别设置集中培训和网络自学的学习目标"))
-        self.step_bar = StepBar(["配置", "登录", "学习方式", "目标"], active=3)
-        layout.addWidget(self.step_bar)
-
-        stop_card = SurfaceCard()
-        box = QHBoxLayout(stop_card)
-        box.setContentsMargins(20, 13, 20, 13)
-        explanation = QVBoxLayout()
-        explanation.addWidget(StrongBodyLabel("达到目标时的停止依据"))
-        hint = CaptionLabel("平台学时可能延迟更新，按平台停止可能多学。内部计数从本次起始学时累加，整门课程完成后计入采集到的学时。最终以平台为准。")
-        hint.setWordWrap(True)
-        hint.setObjectName("muted")
-        explanation.addWidget(hint)
-        box.addLayout(explanation, 1)
-        from qfluentwidgets import ComboBox
-        self.stop_mode = ComboBox()
-        self.stop_mode.addItem("平台学时（联网）", userData="network")
-        self.stop_mode.addItem("程序内部计数", userData="internal")
-        self.stop_mode.setFixedWidth(166)
-        self.stop_mode.setAccessibleName("达到目标时的停止依据")
-        self.stop_mode.setCurrentIndex(int(self._saved_stop_mode == "internal"))
-        box.addWidget(self.stop_mode)
-        layout.addWidget(stop_card)
-
-        # 集中培训卡片
-        central_card = HeaderCardWidget(self)
-        central_card.setTitle("集中培训")
-        central_card.setBorderRadius(16)
-        central_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        c_layout = QVBoxLayout()
-        c_layout.setSpacing(10)
-        c_layout.setContentsMargins(0, 0, 0, 0)
-
-        c_switch_row = QHBoxLayout()
-        c_switch_row.addWidget(BodyLabel("是否学习:"))
-        self.switch_central = SwitchButton()
-        self.switch_central.setChecked(self._saved_central_on)
-        self.switch_central.setOnText("学习")
-        self.switch_central.setOffText("不学习")
-        c_switch_row.addWidget(self.switch_central)
-        c_switch_row.addStretch()
-        c_layout.addLayout(c_switch_row)
-
-        self.central_goal_widget = QWidget()
-        central_goal_layout = QVBoxLayout(self.central_goal_widget)
-        central_goal_layout.setContentsMargins(0, 0, 0, 0)
-        central_goal_layout.setSpacing(8)
-
-        # 目标来源：自定义数值 / 自动识别学习中心的应训时长
-        c_src_row = QHBoxLayout()
-        c_src_row.addWidget(BodyLabel("目标来源:"))
-        self.radio_central_custom = RadioButton("自定义")
-        self.radio_central_required = RadioButton("自动识别应训时长")
-        if self._saved_central_source == "required":
-            self.radio_central_required.setChecked(True)
-        else:
-            self.radio_central_custom.setChecked(True)
-        self.radio_central_required.setToolTip(
-            "登录后读取学习中心「应训时长」，用它作为集中培训的学习目标")
-        c_src_row.addWidget(self.radio_central_custom)
-        c_src_row.addWidget(self.radio_central_required)
-        c_src_row.addStretch()
-        central_goal_layout.addLayout(c_src_row)
-
-        # 模式选择
-        c_mode_row = QHBoxLayout()
-        self.radio_central_target = RadioButton("总学时")
-        self.radio_central_remain = RadioButton("差额补修")
-        if self._saved_central_mode == "remain":
-            self.radio_central_remain.setChecked(True)
-        else:
-            self.radio_central_target.setChecked(True)
-        c_mode_row.addWidget(self.radio_central_target)
-        c_mode_row.addWidget(self.radio_central_remain)
-        c_mode_row.addStretch()
-        central_goal_layout.addLayout(c_mode_row)
-
-        # 学时输入
-        c_hours_row = QHBoxLayout()
-        self.lbl_central_prefix = BodyLabel("目标总学时:" if self._saved_central_mode != "remain" else "差额学时:")
-        c_hours_row.addWidget(self.lbl_central_prefix)
-        self.spin_central = SpinBox()
-        self.spin_central.setRange(0, 9999)
-        self.spin_central.setValue(int(self._saved_central))
-        self.spin_central.setFixedWidth(150)
-        c_hours_row.addWidget(self.spin_central)
-        c_hours_row.addWidget(BodyLabel("学时"))
-        c_hours_row.addStretch()
-        central_goal_layout.addLayout(c_hours_row)
-
-        # 来源/模式切换时更新标签与输入框可用状态
-        for _radio in (self.radio_central_custom, self.radio_central_required,
-                       self.radio_central_target, self.radio_central_remain):
-            _radio.toggled.connect(self._sync_central_source)
-
-        c_layout.addWidget(self.central_goal_widget)
-
-        central_card.viewLayout.addLayout(c_layout)
-        layout.addWidget(central_card)
-
-        # 网络自学卡片
-        online_card = HeaderCardWidget(self)
-        online_card.setTitle("网络自学")
-        online_card.setBorderRadius(16)
-        online_card.viewLayout.setContentsMargins(24, 8, 24, 16)
-        o_layout = QVBoxLayout()
-        o_layout.setSpacing(10)
-        o_layout.setContentsMargins(0, 0, 0, 0)
-
-        o_switch_row = QHBoxLayout()
-        o_switch_row.addWidget(BodyLabel("是否学习:"))
-        self.switch_online = SwitchButton()
-        self.switch_online.setChecked(self._saved_online_on)
-        self.switch_online.setOnText("学习")
-        self.switch_online.setOffText("不学习")
-        o_switch_row.addWidget(self.switch_online)
-        o_switch_row.addStretch()
-        o_layout.addLayout(o_switch_row)
-
-        self.online_goal_widget = QWidget()
-        online_goal_layout = QVBoxLayout(self.online_goal_widget)
-        online_goal_layout.setContentsMargins(0, 0, 0, 0)
-        online_goal_layout.setSpacing(8)
-
-        # 目标来源：自定义数值 / 自动识别学习中心的应训时长
-        o_src_row = QHBoxLayout()
-        o_src_row.addWidget(BodyLabel("目标来源:"))
-        self.radio_online_custom = RadioButton("自定义")
-        self.radio_online_required = RadioButton("自动识别应训时长")
-        if self._saved_online_source == "required":
-            self.radio_online_required.setChecked(True)
-        else:
-            self.radio_online_custom.setChecked(True)
-        self.radio_online_required.setToolTip(
-            "登录后读取学习中心「应训时长」，用它作为网络自学的学习目标")
-        o_src_row.addWidget(self.radio_online_custom)
-        o_src_row.addWidget(self.radio_online_required)
-        o_src_row.addStretch()
-        online_goal_layout.addLayout(o_src_row)
-
-        # 模式选择
-        o_mode_row = QHBoxLayout()
-        self.radio_online_target = RadioButton("总学时")
-        self.radio_online_remain = RadioButton("差额补修")
-        if self._saved_online_mode == "remain":
-            self.radio_online_remain.setChecked(True)
-        else:
-            self.radio_online_target.setChecked(True)
-        o_mode_row.addWidget(self.radio_online_target)
-        o_mode_row.addWidget(self.radio_online_remain)
-        o_mode_row.addStretch()
-        online_goal_layout.addLayout(o_mode_row)
-
-        # 学时输入
-        o_hours_row = QHBoxLayout()
-        self.lbl_online_prefix = BodyLabel("目标总学时:" if self._saved_online_mode != "remain" else "差额学时:")
-        o_hours_row.addWidget(self.lbl_online_prefix)
-        self.spin_online = SpinBox()
-        self.spin_online.setRange(0, 9999)
-        self.spin_online.setValue(int(self._saved_online))
-        self.spin_online.setFixedWidth(150)
-        o_hours_row.addWidget(self.spin_online)
-        o_hours_row.addWidget(BodyLabel("学时"))
-        o_hours_row.addStretch()
-        online_goal_layout.addLayout(o_hours_row)
-
-        # 来源/模式切换时更新标签与输入框可用状态
-        for _radio in (self.radio_online_custom, self.radio_online_required,
-                       self.radio_online_target, self.radio_online_remain):
-            _radio.toggled.connect(self._sync_online_source)
-
-        o_layout.addWidget(self.online_goal_widget)
-
-        online_card.viewLayout.addLayout(o_layout)
-        layout.addWidget(online_card)
-
-        # 切换时显隐学时输入
-        self.switch_central.checkedChanged.connect(lambda checked: self.central_goal_widget.setVisible(checked))
-        self.switch_online.checkedChanged.connect(lambda checked: self.online_goal_widget.setVisible(checked))
-        self.central_goal_widget.setVisible(self._saved_central_on)
-        self.online_goal_widget.setVisible(self._saved_online_on)
-
-        self.lbl_goal_summary = CaptionLabel("")
-        self.lbl_goal_summary.setObjectName("muted")
-        layout.addWidget(self.lbl_goal_summary)
-        for control in (self.switch_central, self.switch_online,
-                        self.spin_central, self.spin_online,
-                        self.radio_central_custom, self.radio_central_required,
-                        self.radio_online_custom, self.radio_online_required,
-                        self.radio_central_target, self.radio_central_remain,
-                        self.radio_online_target, self.radio_online_remain):
-            if hasattr(control, "checkedChanged"):
-                control.checkedChanged.connect(lambda *_: self._update_goal_summary())
-            elif hasattr(control, "valueChanged"):
-                control.valueChanged.connect(lambda *_: self._update_goal_summary())
-        # 构建完成后立刻同步一次：不能只依赖 showEvent，否则刚建好的界面
-        # 会出现「选了自动识别但输入框仍可编辑、前缀还是差额学时」的错位状态
-        self._sync_central_source()
-        self._sync_online_source()
-        self._update_goal_summary()
-
-        layout.addStretch()
-
-        # 单一主操作居中；首次向导继续，侧栏设置保存。
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        btn_next = PrimaryPushButton("  继续")
-        btn_next.setIcon(FIF.RIGHT_ARROW)
-        btn_next.setFixedSize(160, 40)
-        btn_next.clicked.connect(self._on_next)
-        self.btn_next = btn_next
-        btn_layout.addWidget(btn_next)
-        btn_layout.addStretch()
-
-        frame.addLayout(btn_layout)
-
-    def _sync_central_source(self, *_):
-        """自动识别应训时长时，学时输入框交由页面读取，禁用即可。"""
-        auto = self.radio_central_required.isChecked()
-        self.spin_central.setEnabled(not auto)
-        if auto:
-            self.lbl_central_prefix.setText("应训时长:")
-        else:
-            self.lbl_central_prefix.setText(
-                "目标总学时:" if self.radio_central_target.isChecked() else "差额学时:")
-        self._update_goal_summary()
-
-    def _sync_online_source(self, *_):
-        auto = self.radio_online_required.isChecked()
-        self.spin_online.setEnabled(not auto)
-        if auto:
-            self.lbl_online_prefix.setText("应训时长:")
-        else:
-            self.lbl_online_prefix.setText(
-                "目标总学时:" if self.radio_online_target.isChecked() else "差额学时:")
-        self._update_goal_summary()
-
-    def _source_of(self, central):
-        radio = self.radio_central_required if central else self.radio_online_required
-        return "required" if radio.isChecked() else "custom"
-
-    def _update_goal_summary(self):
-        parts = []
-        if self.switch_central.isChecked():
-            if self.radio_central_required.isChecked():
-                parts.append("集中培训 · 应训时长（自动识别）")
-            elif self.spin_central.value() > 0:
-                mode = "总学时" if self.radio_central_target.isChecked() else "差额补修"
-                parts.append(f"集中培训 · {mode} {self.spin_central.value()} 学时")
-        if self.switch_online.isChecked():
-            if self.radio_online_required.isChecked():
-                parts.append("网络自学 · 应训时长（自动识别）")
-            elif self.spin_online.value() > 0:
-                mode = "总学时" if self.radio_online_target.isChecked() else "差额补修"
-                parts.append(f"网络自学 · {mode} {self.spin_online.value()} 学时")
-        self.lbl_goal_summary.setText("当前选择：" + ("；".join(parts) if parts else "未设置学习目标"))
-
-    def _on_next(self):
-        central_on = self.switch_central.isChecked()
-        online_on = self.switch_online.isChecked()
-        central = self.spin_central.value() if central_on else 0
-        online = self.spin_online.value() if online_on else 0
-        central_mode = "remain" if self.radio_central_remain.isChecked() else "target"
-        online_mode = "remain" if self.radio_online_remain.isChecked() else "target"
-        self._on_done(central_on, central, central_mode, online_on, online, online_mode,
-                      self._source_of(True), self._source_of(False), self.stop_mode.currentData())
+        cfg = read_config(CONFIG_PATH)
+        self._saved_stop_mode = cfg.get("goal_stop_mode", "network")
+        for key, goal in normalized_goals(cfg).items():
+            setattr(self, f"_saved_{key}", goal["value"])
+            setattr(self, f"_saved_{key}_on", goal["source"] == "required" or goal["value"] > 0)
+            setattr(self, f"_saved_{key}_mode", goal["mode"])
+            setattr(self, f"_saved_{key}_source", goal["source"])
 
     def _on_done(self, central_on, central_goal, central_mode, online_on, online_goal,
-                 online_mode, central_source="custom", online_source="custom", stop_mode="network"):
-        # 直接保存原始值，差额模式在仪表盘登录后获取学时时再算绝对目标
-        try:
-            cfg = {}
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            cfg["goal_stop_mode"] = stop_mode
-            cfg["central_goal"] = central_goal if central_on else 0
-            cfg["online_goal"] = online_goal if online_on else 0
-            cfg["central_mode"] = central_mode if central_on else "target"
-            cfg["online_mode"] = online_mode if online_on else "target"
-            # 开关状态显式保存：自动识别应训时长时数值要等登录后才确定
-            cfg["central_enabled"] = bool(central_on)
-            cfg["online_enabled"] = bool(online_on)
-            cfg["central_source"] = central_source if central_on else "custom"
-            cfg["online_source"] = online_source if online_on else "custom"
-            # 清理旧字段
-            cfg.pop("study_goal", None)
-            cfg.pop("goal_type", None)
-            cfg.pop("goal_mode", None)
-            from main import _atomic_json_dump
-            _atomic_json_dump(CONFIG_PATH, cfg)
-        except (OSError, ValueError) as exc:
-            InfoBar.error("未能保存学习目标", str(exc), parent=self, position=InfoBarPosition.TOP)
-            return
-        win = self.window()
-        win.cfg_central_goal = central_goal if central_on else 0
-        win.cfg_online_goal = online_goal if online_on else 0
-        win.cfg_central_mode = central_mode if central_on else "target"
-        win.cfg_online_mode = online_mode if online_on else "target"
-        win.cfg_central_source = central_source if central_on else "custom"
-        win.cfg_online_source = online_source if online_on else "custom"
-        if getattr(win, "_settings_mode", False):
-            win.return_to_dashboard(restart=True)
-        else:
-            win.next_screen()
-
-
-# ─── Dashboard Screen ──────────────────────────────────────────────
-
-
-# ─── Mode Selection Screen ─────────────────────────────────────────
-
-
-class ModeScreen(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._build_ui()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if hasattr(self, "step_bar"):
-            self.step_bar.setVisible(not getattr(self.window(), "_settings_mode", False))
-
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        # 与账号、运行、考试等设置页使用同一套内容边距，避免学习方式页
-        # 单独收窄成居中的窄栏。
-        layout.setContentsMargins(40, 30, 40, 30)
-        layout.setSpacing(20)
-        layout.setAlignment(Qt.AlignTop)
-
-        layout.addWidget(PageHeader("选择模式", "选择学习方式，后续可在设置中切换"))
-        self.step_bar = StepBar(["配置", "登录", "学习方式", "目标"], active=2)
-        layout.addWidget(self.step_bar)
-
-        # 当前模式提示（互斥）
-        self.lbl_current = CaptionLabel("")
-        self.lbl_current.setObjectName("statusPill")
-        layout.addWidget(self.lbl_current)
-
-        layout.addSpacing(24)
-
-        # Auto mode card（viewLayout是QHBoxLayout：边距只设一次，内层归零，
-        # 显式行高杜绝裁切；内容贴分割线、按钮留出底边距）
-        auto_card = HeaderCardWidget(self)
-        auto_card.setTitle("自动模式")
-        auto_card.setBorderRadius(16)
-        auto_card.setMinimumHeight(150)
-        auto_card.viewLayout.setContentsMargins(24, 6, 24, 14)
-        a_layout = QVBoxLayout()
-        a_layout.setSpacing(6)
-        a_layout.setContentsMargins(0, 0, 0, 0)
-        a_desc = BodyLabel("自动寻找专题班，按学时目标学习")
-        a_desc.setFixedHeight(30)
-        a_layout.addWidget(a_desc)
-        a_hint = CaptionLabel("适合：需要完成学时目标的日常挂机学习")
-        a_hint.setObjectName("muted")
-        a_hint.setFixedHeight(24)
-        a_layout.addWidget(a_hint)
-        a_layout.addSpacing(12)
-        btn_auto = PrimaryPushButton("  选择自动模式")
-        btn_auto.setIcon(FIF.PLAY)
-        btn_auto.setFixedWidth(200)
-        btn_auto.setFixedHeight(36)
-        btn_auto.clicked.connect(lambda: self._select_mode("auto"))
-        a_button_row = QHBoxLayout()
-        a_button_row.addStretch()
-        a_button_row.addWidget(btn_auto)
-        a_button_row.addStretch()
-        a_layout.addLayout(a_button_row)
-        auto_card.viewLayout.addLayout(a_layout)
-        layout.addWidget(auto_card)
-
-        # Manual mode card
-        manual_card = HeaderCardWidget(self)
-        manual_card.setTitle("手动模式")
-        manual_card.setBorderRadius(16)
-        manual_card.setMinimumHeight(150)
-        manual_card.viewLayout.setContentsMargins(24, 6, 24, 14)
-        m_layout = QVBoxLayout()
-        m_layout.setSpacing(6)
-        m_layout.setContentsMargins(0, 0, 0, 0)
-        m_desc = BodyLabel("指定专题班、训练营或课程 URL，精确学习")
-        m_desc.setFixedHeight(30)
-        m_layout.addWidget(m_desc)
-        m_hint = CaptionLabel("适合：学习特定课程、补学指定内容")
-        m_hint.setObjectName("muted")
-        m_hint.setFixedHeight(24)
-        m_layout.addWidget(m_hint)
-        m_layout.addSpacing(12)
-        btn_manual = PrimaryPushButton("  选择手动模式")
-        btn_manual.setIcon(FIF.LINK)
-        btn_manual.setFixedWidth(200)
-        btn_manual.setFixedHeight(36)
-        btn_manual.clicked.connect(lambda: self._select_mode("manual"))
-        m_button_row = QHBoxLayout()
-        m_button_row.addStretch()
-        m_button_row.addWidget(btn_manual)
-        m_button_row.addStretch()
-        m_layout.addLayout(m_button_row)
-        manual_card.viewLayout.addLayout(m_layout)
-        layout.addWidget(manual_card)
-
-        layout.addStretch()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        win = self.window()
-        mode = getattr(win, "cfg_mode", "auto")
-        self.lbl_current.setText(
-            f"当前模式：{'自动模式' if mode == 'auto' else '手动模式'}（两模式互斥，切换会清空另一种模式的设置）")
-
-    def _select_mode(self, mode):
-        win = self.window()
-        # 切换会清空另一模式配置（目标学时/URL），先确认，避免误触丢失数据
-        if mode == "auto":
-            other = "手动模式"
-            loss = "手动URL列表"
-        else:
-            other = "自动模式"
-            loss = "集中培训/网络自学的目标学时"
-        dlg = Dialog("切换模式",
-                     f"切换到{'自动模式' if mode == 'auto' else '手动模式'}将清空{other}的{loss}，确定继续？",
-                     win)
-        style_moisten_dialog(dlg)
-        dlg.cancelButton.setText("取消")
-        dlg.yesButton.setText("确定")
-        if not dlg.exec():
-            return
-        win.cfg_mode = mode
-        if hasattr(win, "update_learning_navigation"):
-            win.update_learning_navigation()
-        # 互斥：选择一种模式即清空另一种模式的配置，避免两套设置混在一起
-        try:
-            cfg = {}
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            cfg["mode"] = mode
-            if mode == "auto":
-                win.cfg_manual_urls = []
-                cfg.pop("manual_urls", None)
-            else:
-                win.cfg_central_goal = 0
-                win.cfg_online_goal = 0
-                win.cfg_central_source = "custom"
-                win.cfg_online_source = "custom"
-                cfg.pop("central_goal", None)
-                cfg.pop("online_goal", None)
-                cfg.pop("central_mode", None)
-                cfg.pop("online_mode", None)
-                cfg.pop("central_source", None)
-                cfg.pop("online_source", None)
-                # 目标清空时开关状态也要一起清，否则切回自动模式会显示"已启用但 0 学时"
-                cfg["central_enabled"] = False
-                cfg["online_enabled"] = False
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except:
-            pass
-        if mode == "auto":
-            win.next_screen()  # → goal → tags → dashboard
-        else:
-            win.go_to_manual()  # → manual URL input → dashboard
-
-
-# ─── Manual URL Input Screen ───────────────────────────────────────
-
-
-class ManualScreen(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._build_ui()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if hasattr(self, "step_bar"):
-            self.step_bar.setVisible(not getattr(self.window(), "_settings_mode", False))
-        # 每次进入手动页时回填已保存的 URL（重启/重新进入后依然可见可用）
-        try:
-            win = self.window()
-            saved = getattr(win, "cfg_manual_urls", [])
-            if saved and not self.text_urls.toPlainText().strip():
-                self.text_urls.setPlainText("\n".join(saved))
-        except Exception:
-            pass
-
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(40, 30, 40, 30)
-        layout.setSpacing(16)
-        layout.setAlignment(Qt.AlignTop)
-
-        layout.addWidget(PageHeader("手动指定课程", "输入专题班、训练营或课程 URL，每行一个"))
-        self.step_bar = StepBar(["配置", "登录", "学习方式", "课程"], active=3)
-        layout.addWidget(self.step_bar)
-
-        # URL input card
-        input_card = HeaderCardWidget(self)
-        input_card.setTitle("课程链接")
-        input_card.setBorderRadius(16)
-        i_layout = QVBoxLayout()
-        i_layout.setSpacing(8)
-        i_layout.setContentsMargins(0, 8, 0, 8)
-
-        self.text_urls = PlainTextEdit()
-        self.text_urls.setPlaceholderText(
-            "粘贴URL，每行一个，例如：\n"
-            "https://u.ccb.com/workshop/#/myworkshop/detail?id=xxx\n"
-            "https://u.ccb.com/workshop/#/detail?id=xxx\n"
-            "https://u.ccb.com/trainingcamp/#/traincampdetail/训练营ID/away\n"
-            "https://u.ccb.com/sys/#/channel/show/频道ID"
-        )
-        self.text_urls.setMinimumHeight(200)
-        i_layout.addWidget(self.text_urls)
-
-        hint = CaptionLabel("支持专题班、训练营详情页、课程页和频道学习页；详情页会自动提取课程")
-        hint.setObjectName("muted")
-        i_layout.addWidget(hint)
-
-        self.lbl_url_summary = CaptionLabel("等待输入链接")
-        self.lbl_url_summary.setObjectName("muted")
-        i_layout.addWidget(self.lbl_url_summary)
-
-        input_card.viewLayout.addLayout(i_layout)
-        layout.addWidget(input_card)
-
-        layout.addStretch()
-
-        # Buttons
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-
-        btn_back = PushButton("  返回")
-        btn_back.setIcon(FIF.RETURN)
-        btn_back.setFixedSize(120, 40)
-        btn_back.clicked.connect(lambda: self.window().show_mode_screen())
-        btn_layout.addWidget(btn_back)
-
-        btn_start = PrimaryPushButton("  开始学习")
-        btn_start.setIcon(FIF.PLAY)
-        btn_start.setFixedSize(140, 40)
-        btn_start.clicked.connect(self._on_start)
-        self.btn_start = btn_start
-        btn_layout.addWidget(btn_start)
-
-        layout.addLayout(btn_layout)
-        self.text_urls.textChanged.connect(self._update_url_summary)
-        self._update_url_summary()
-
-    def _parse_urls(self):
-        return parse_manual_urls(self.text_urls.toPlainText())
-
-    def _update_url_summary(self):
-        lines, valid, types = self._parse_urls()
-        invalid = len(lines) - len(valid)
-        if not lines:
-            self.lbl_url_summary.setText("等待输入链接")
-            self.btn_start.setEnabled(False)
-            return
-        parts = [f"已识别 {len(valid)} 个"]
-        for name, count in types.items():
-            if count:
-                parts.append(f"{name} {count}")
-        if invalid:
-            parts.append(f"无效 {invalid}")
-        self.lbl_url_summary.setText(" · ".join(parts))
-        self.btn_start.setEnabled(bool(valid))
-
-    def _on_start(self):
-        text = self.text_urls.toPlainText().strip()
-        if not text:
-            InfoBar.warning("提示", "请输入至少一个URL", parent=self, position=InfoBarPosition.TOP)
-            return
-
-        urls = self._parse_urls()[1]
-        if not urls:
-            InfoBar.warning("提示", "未识别到有效的课程URL", parent=self, position=InfoBarPosition.TOP)
-            return
-
-        win = self.window()
-        win.cfg_manual_urls = urls
-        # 持久化手动模式与URL（重启后仍按手动模式继续）
-        try:
-            cfg = {}
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            cfg["mode"] = "manual"
-            cfg["manual_urls"] = urls
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except:
-            pass
-        if getattr(win, "_settings_mode", False):
-            win.return_to_dashboard(restart=True)
-        else:
-            win.next_screen()  # → dashboard
+                 online_mode, central_source="custom", online_source="custom", stop_mode="network", *, mode="auto", urls=None):
+        patch = {"goal_stop_mode": stop_mode, "study_goal": 0, "mode": mode, "manual_urls": urls or []}
+        for key, enabled, value, mode, source in (
+            ("central", central_on, central_goal, central_mode, central_source),
+            ("online", online_on, online_goal, online_mode, online_source),
+        ):
+            patch[f"{key}_enabled"] = enabled
+            patch[f"{key}_goal"] = value if enabled and source == "custom" else 0
+            patch[f"{key}_mode"] = mode if enabled else "target"
+            patch[f"{key}_source"] = source if enabled else "custom"
+        merge_config(CONFIG_PATH, patch)
 
 
 # ─── Dashboard Screen ──────────────────────────────────────────────
 
 
 class DashboardScreen(QWidget):
-    update_check_signal = Signal(object)  # (latest, needs_update, notes, download_urls)
-    update_check_fail_signal = Signal(str)
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._tag_event = threading.Event()
@@ -2311,8 +1347,6 @@ class DashboardScreen(QWidget):
         self._wave_timer = QTimer(self)
         self._wave_timer.setInterval(50)
         self._wave_timer.timeout.connect(self._advance_wave)
-        self.update_check_signal.connect(self._on_update_check_result)
-        self.update_check_fail_signal.connect(self._on_update_check_fail)
         self._build_ui()
 
     def showEvent(self, event):
@@ -2377,7 +1411,8 @@ class DashboardScreen(QWidget):
         self.lbl_updated = text_label("尚未同步", "cardMeta")
         header.addWidget(self.lbl_updated)
         self.btn_sync = PushButton(FIF.SYNC, "同步学时")
-        self.btn_sync.clicked.connect(lambda: self.start_learning(refresh=True))
+        self.btn_sync.clicked.connect(lambda: self.window().run_task(refresh=True))
+        self.btn_sync.setToolTip("同步学时 (Ctrl + R)")
         header.addWidget(self.btn_sync)
         self.btn_log_open = PushButton(FIF.DOCUMENT, "运行日志")
         self.btn_log_open.clicked.connect(self._toggle_log)
@@ -2436,7 +1471,8 @@ class DashboardScreen(QWidget):
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self._on_stop_clicked)
         self.btn_restart = PrimaryPushButton(FIF.PLAY, "继续学习")
-        self.btn_restart.clicked.connect(self.start_learning)
+        self.btn_restart.clicked.connect(lambda: self.window().run_task())
+        self.btn_restart.setToolTip("开始学习 (Ctrl + Enter)")
         self.btn_restart.hide()
         settings = PushButton(FIF.SETTING, "学习设置")
         settings.clicked.connect(lambda: self.window()._on_navigation("learning"))
@@ -2580,7 +1616,7 @@ class DashboardScreen(QWidget):
             self.log_card.expand.click()
         self.log_card.setVisible(not self._log_collapsed)
         self.btn_log_open.setText("运行日志" if self._log_collapsed else "收起日志")
-        self.btn_log_open.setToolTip("展开日志" if self._log_collapsed else "收起日志")
+        self.btn_log_open.setToolTip(("展开日志" if self._log_collapsed else "收起日志") + " (Ctrl + Alt + L)")
         self._unread_logs = 0
 
     def _on_stop_clicked(self):
@@ -2625,12 +1661,16 @@ class DashboardScreen(QWidget):
             worker.request_stop()
 
     def prepare_saved_session(self):
-        self.btn_restart.setText("开始学习")
+        self.lbl_mode.setText("手动模式" if self.window().cfg_mode == "manual" else "自动模式")
+        self.btn_restart.setText("开始学习" if not self.window().pending_setup() else "继续设置")
         self.btn_restart.show()
         self.btn_stop.hide()
         self.lbl_session_state.setText("等待开始")
-        self.lbl_current_hint.setText("开始时可使用已存密码，或在浏览器中手动登录。"
-                                      if self.window().cfg_auto_login else "开始后，请在浏览器中完成登录。")
+        if self.window().pending_setup():
+            self.lbl_current_hint.setText("完成初次设置后即可开始学习。")
+        else:
+            self.lbl_current_hint.setText("开始时可使用已存密码，或在浏览器中手动登录。"
+                                          if self.window().cfg_auto_login else "开始后，请在浏览器中完成登录。")
         self.current_progress.hide()
         self.course_percent.hide()
         self._init_table(self.window().cfg_workers)
@@ -2786,7 +1826,9 @@ class DashboardScreen(QWidget):
         self._worker.exam_retry_signal.connect(self._on_exam_retry)
         self._worker.exam_passed_signal.connect(self._on_exam_passed_retry)
         self._worker.exam_unanswered_signal.connect(self._on_exam_unanswered)
+        self._worker.finished.connect(win.sync_current_page)
         self._worker.start()
+        win.sync_current_page()
 
     def _poll_learning_restart(self):
         """在 GUI 事件循环中等待旧 worker 结束，再按最新配置启动新任务。"""
@@ -3958,39 +3000,6 @@ class DashboardScreen(QWidget):
         if status in ("goal_reached", "completed"):
             InfoBar.success("完成", hint, parent=self, position=InfoBarPosition.TOP_RIGHT)
 
-    def _check_update_manual(self):
-        """手动检查更新（后台线程，避免阻塞GUI）"""
-        InfoBar.info("检查更新", "正在检查更新...", parent=self, position=InfoBarPosition.TOP_RIGHT)
-        def _run():
-            try:
-                self.update_check_signal.emit(check_for_update())
-            except Exception as e:
-                # 检查失败 ≠ 已是最新：只发失败信号，不要发"无需更新"的结果，
-                # 否则界面会显示"已是最新版本"误导用户（国内网络常见）。
-                self.update_check_fail_signal.emit(str(e) or "检查更新失败")
-        threading.Thread(target=_run, daemon=True).start()
-
-    def _on_update_check_result(self, result):
-        latest, needs_update, notes, download_urls = result
-        try:
-            if needs_update:
-                msg = f"当前版本: v{CURRENT_VERSION}\n最新版本: v{latest}"
-                if notes:
-                    msg += f"\n\n更新内容:\n{notes}"
-                dlg = Dialog("发现新版本", msg, self)
-                style_moisten_dialog(dlg)
-                dlg.cancelButton.setText("稍后")
-                dlg.yesButton.setText("立即更新")
-                if dlg.exec():
-                    self.window()._do_update(download_urls)
-            else:
-                InfoBar.success("检查更新", f"已是最新版本 v{CURRENT_VERSION}", parent=self, position=InfoBarPosition.TOP_RIGHT)
-        except Exception:
-            pass
-
-    def _on_update_check_fail(self, err):
-        InfoBar.error("检查失败", str(err), parent=self, position=InfoBarPosition.TOP_RIGHT)
-
     def _on_tag_request(self, tags_by_category):
 
         # 加载上次选择
@@ -4316,9 +3325,6 @@ class _BaseWindow(QMainWindow):
     def switchTo(self, widget):
         self._stack.setCurrentWidget(widget)
 
-    def set_navigation_visible(self, visible: bool):
-        self.navigationInterface.setVisible(bool(visible))
-
 
 # 窗口尺寸决策（纯函数，便于单测）：根据屏幕可用区域决定窗口该多大、是否最大化。
 # 返回 (should_maximize, resize_w, resize_h, min_w, min_h)。
@@ -4341,6 +3347,7 @@ def _resolve_start_window_geometry(avail_w: int, avail_h: int,
 
 class MainWindow(_BaseWindow):
     update_check_signal = Signal(object)  # (latest, needs_update, notes, download_urls)
+    update_check_fail_signal = Signal(str)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -4348,12 +3355,14 @@ class MainWindow(_BaseWindow):
             self.showMaximized()
             self._start_maximized = False
 
-    def switchTo(self, widget):
+    def switchTo(self, widget, instant=False):
         previous = self._stack.currentWidget()
         if previous is widget:
+            if instant:
+                self._clear_transition()
             return
         self._clear_transition()
-        if not self.isVisible() or not previous or not previous.isVisible():
+        if instant or self.cfg_reduced_motion or not self.isVisible() or not previous or not previous.isVisible():
             super().switchTo(widget)
             return
         # Switch the real stack immediately. Only the outgoing snapshot moves,
@@ -4370,10 +3379,9 @@ class MainWindow(_BaseWindow):
         cover.raise_()
         group = QParallelAnimationGroup(cover)
         self._page_transition = (cover, group)
-        reduced = getattr(self, "cfg_reduced_motion", False)
-        order = ["dashboard", "mode", "goal", "manual", "account", "runtime", "exam", "appearance"]
+        order = list(self._main_pages)
         source, target = previous.objectName(), widget.objectName()
-        if not reduced and source in order and target in order:
+        if source in order and target in order:
             slide = QPropertyAnimation(effect, b"offsetY", group)
             slide.setDuration(220)
             slide.setStartValue(0.0)
@@ -4381,7 +3389,7 @@ class MainWindow(_BaseWindow):
             slide.setEasingCurve(QEasingCurve.OutCubic)
             group.addAnimation(slide)
         fade = QPropertyAnimation(effect, b"opacity", group)
-        fade.setDuration(150 if reduced else 220)
+        fade.setDuration(220)
         fade.setStartValue(1.0)
         fade.setEndValue(0.0)
         fade.setEasingCurve(QEasingCurve.OutCubic)
@@ -4489,8 +3497,6 @@ class MainWindow(_BaseWindow):
         self.setMinimumSize(new_min_w, new_min_h)
         self._start_maximized = start_max
         self._drag_pos = None
-        self._in_main_shell = False
-        self._settings_mode = False
         self._update_in_progress = False
         self._quitting_for_update = False   # 更新触发的自动退出：不再二次确认
         self._update_download_path = ""
@@ -4510,138 +3516,122 @@ class MainWindow(_BaseWindow):
         from qfluentwidgets import SplashScreen
         self.splashScreen = SplashScreen(app_icon, self)
         self.splashScreen.setIconSize(QSize(128, 128))
+        # Keep the page stack hidden until all controls belong to their final page.
+        self.centralWidget().hide()
         self.show()
 
-        # Config state
-        self.cfg_workers = 5
-        self.cfg_headless = True
-        self.cfg_browser = "chrome"  # 默认使用系统 Chrome
-        self.cfg_chrome_path = ""
-        self.cfg_username = ""
         self.cfg_password = ""
-        self.cfg_auto_login = True
-        self.cfg_central_goal = 0.0
-        self.cfg_online_goal = 0.0
-        self.cfg_central_source = "custom"   # custom/required（自动识别应训时长）
-        self.cfg_online_source = "custom"
-        self.cfg_tags = []
-        self.cfg_mode = "auto"
-        self.cfg_manual_urls = []
-        self.cfg_theme_mode = "auto"
-        self.cfg_reduced_motion = False
-        # 考试自动答题（DeepSeek）
-        self.cfg_exam_enabled = False
-        self.cfg_deepseek_api_key = ""
-        self.cfg_deepseek_model = DEEPSEEK_DEFAULT_MODEL
-        self.cfg_deepseek_thinking = False
-        self.cfg_exam_delay_min = EXAM_DELAY_MIN_DEFAULT
-        self.cfg_exam_delay_max = EXAM_DELAY_MAX_DEFAULT
-
-        # 创建子界面
+        self._load_saved_config()
         self._createSubInterfaces()
-
-        # 隐藏启动画面
-        self.splashScreen.finish()
-
-        if sys.argv[1:] == ["--check-ui"]:
-            self.return_to_dashboard()
-            return
-        # 检查更新（非阻塞，后台线程 + 信号）
+        apply_theme(QApplication.instance(), self.cfg_theme_mode)
+        self.screen_dashboard.prepare_saved_session()
+        self.show_identity(self.cfg_username)
+        self._on_navigation(next(iter(self.pending_setup()), "dashboard"), instant=True)
+        self._checking_update = False
+        self._manual_check = False
         self.update_check_signal.connect(self._on_update_result)
-        QTimer.singleShot(2000, self._check_update)
-
-        # 检查是否有保存的配置，有则自动开始
-        has_config = self._load_saved_config()
-        apply_theme(QApplication.instance(), getattr(self, "cfg_theme_mode", "auto"))
-        self.update_learning_navigation()
-        if has_config:
-            self._screen_index = 5
-            self._in_main_shell = True
-            self._settings_mode = False
-            self.set_navigation_visible(True)
-            self.navigationInterface.setCurrentItem("dashboard")
-            self.switchTo(self.screen_dashboard)
-            self.screen_dashboard.prepare_saved_session()
-        elif os.path.exists(CONFIG_PATH):
-            # 返回用户但未保存账号 → 直接到配置页
-            self._screen_index = 1
-            self.switchTo(self.screen_config)
-        else:
-            # 首次使用 → 欢迎页
-            self._screen_index = 0
-            self.switchTo(self.screen_welcome)
+        self.update_check_fail_signal.connect(self._on_update_check_fail)
+        self._startup_check = QTimer(self)
+        self._startup_check.setSingleShot(True)
+        self._startup_check.timeout.connect(self._check_update)
+        self.centralWidget().show()
+        self.splashScreen.finish()
+        if sys.argv[1:] != ["--check-ui"]:
+            self._startup_check.start(2000)
 
     def _createSubInterfaces(self):
-        """创建所有子界面"""
-        # 让启动画面显示一下（用事件循环避免阻塞UI）
-        loop = QEventLoop(self)
-        QTimer.singleShot(1500, loop.quit)
-        loop.exec()
-        self.screen_welcome = WelcomeScreen(self)
-        self.screen_welcome.setObjectName("welcome")
-        self.screen_config = ConfigScreen(self)
-        self.screen_config.setObjectName("config")
-        self.screen_login = LoginScreen(self)
-        self.screen_login.setObjectName("login")
-        self.screen_mode = ModeScreen(self)
-        self.screen_mode.setObjectName("mode")
-        self.screen_goal = GoalScreen(self)
-        self.screen_goal.setObjectName("goal")
-        self.screen_manual = ManualScreen(self)
-        self.screen_manual.setObjectName("manual")
-        # 主界面设置：与首次使用向导共用表单逻辑，但不再串行跳转。
-        self.screen_account = LoginScreen(self, sidebar_mode=True)
-        self.screen_account.setObjectName("account")
-        self.screen_runtime = ConfigScreen(self, section="runtime", sidebar_mode=True)
-        self.screen_runtime.setObjectName("runtime")
-        self.screen_exam = ConfigScreen(self, section="exam", sidebar_mode=True)
-        self.screen_exam.setObjectName("exam")
-        self.screen_appearance = ConfigScreen(self, section="appearance", sidebar_mode=True)
-        self.screen_appearance.setObjectName("appearance")
+        nav = self.navigationInterface
+        nav.addWidget("brand", BrandNavigationWidget(_get_resource_path("icon.png"), nav),
+                      position=NavigationItemPosition.TOP)
         self.screen_dashboard = DashboardScreen(self)
         self.screen_dashboard.setObjectName("dashboard")
+        self.screen_learning = GoalScreen(self)
+        self.screen_account = LoginScreen(self)
+        self.screen_runtime = RuntimePage(self)
+        self.screen_exam = ExamPage(self)
+        self.screen_appearance = AppearancePage(self)
+        self._main_pages = {}
+        for widget, icon, title in (
+            (self.screen_dashboard, FIF.HOME, "学习概览"),
+            (self.screen_learning, FIF.BOOK_SHELF, "学习设置"),
+            (self.screen_account, FIF.PEOPLE, "账号与登录"),
+            (self.screen_runtime, FIF.SETTING, "运行与浏览器"),
+            (self.screen_exam, FIF.CHECKBOX, "考试答题"),
+            (self.screen_appearance, FIF.PALETTE, "外观与更新"),
+        ):
+            if widget == self.screen_account:
+                nav.addSeparator()
+            self._main_pages[widget.objectName()] = widget
+            self.addSubInterface(widget, icon, title)
+        nav.addItem("theme-shortcut", FIF.BRIGHTNESS, "切换明暗外观", selectable=False,
+                    onClick=self._toggle_theme, position=NavigationItemPosition.BOTTOM)
+        self.profile_item = nav.addItem("profile", FIF.PEOPLE, "当前账号",
+            selectable=False, position=NavigationItemPosition.BOTTOM,
+            onClick=lambda: self._on_navigation("account"))
+        for key, callback in (("Ctrl+Return", self._start_shortcut), ("Ctrl+Enter", self._start_shortcut),
+                              ("Ctrl+R", lambda: self._start_shortcut(True)), ("Ctrl+Alt+L", self._log_shortcut)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(callback)
 
-        # Official QFluentWidgets navigation owns the application shell.
-        for wizard_screen in (self.screen_welcome, self.screen_config, self.screen_login,
-                              self.screen_goal, self.screen_manual):
-            self._stack.addWidget(wizard_screen)
-        brand_widget = BrandNavigationWidget(
-            _get_resource_path("icon.png"), self.navigationInterface)
-        self.navigationInterface.addWidget(
-            "brand", brand_widget, position=NavigationItemPosition.TOP)
+    def _start_shortcut(self, refresh=False):
+        if not self.task_active():
+            self.run_task(refresh=refresh, instant=True)
 
-        self.addSubInterface(self.screen_dashboard, FIF.HOME, "学习概览")
-        self.addSubInterface(self.screen_mode, FIF.TILES, "学习方式")
-        self.navigationInterface.addItem(
-            "learning", FIF.FLAG, "学习目标",
-            onClick=lambda: self._on_navigation("learning"),
-            position=NavigationItemPosition.TOP,
-        )
-        self.navigationInterface.addSeparator()
-        self.addSubInterface(self.screen_account, FIF.PEOPLE, "账号与登录")
-        self.addSubInterface(self.screen_runtime, FIF.SETTING, "运行与浏览器")
-        self.addSubInterface(self.screen_exam, FIF.CHECKBOX, "考试答题")
-        self.addSubInterface(self.screen_appearance, FIF.PALETTE, "外观与更新")
-        self.navigationInterface.addItem(
-            "theme-shortcut", FIF.BRIGHTNESS, "切换明暗外观", selectable=False,
-            onClick=self._toggle_theme, position=NavigationItemPosition.BOTTOM)
+    def _log_shortcut(self):
+        dashboard = self.screen_dashboard
+        show = self._stack.currentWidget() != dashboard or not dashboard.log_card.isVisible()
+        self._on_navigation("dashboard", instant=True)
+        if show != dashboard.log_card.isVisible():
+            dashboard._toggle_log()
 
-        self.profile_item = self.navigationInterface.addItem(
-            "profile", FIF.PEOPLE, "当前账号", selectable=False,
-            onClick=lambda: self._on_navigation("account"), position=NavigationItemPosition.BOTTOM)
-        self.show_identity("")
-        self._screen_index = 0
-        self._main_pages = {
-            "dashboard": self.screen_dashboard,
-            "mode": self.screen_mode,
-            "learning": self.screen_goal,
-            "account": self.screen_account,
-            "runtime": self.screen_runtime,
-            "exam": self.screen_exam,
-            "appearance": self.screen_appearance,
-        }
-        self.update_learning_navigation()
-        self.set_navigation_visible(False)
+    def pending_setup(self, refresh=False):
+        pending = []
+        if not self.has_runtime:
+            pending.append("runtime")
+        if not self.cfg_username or (self.cfg_auto_login and not self.has_password):
+            pending.append("account")
+        ready = bool(self.cfg_manual_urls) if self.cfg_mode == "manual" else (
+            self.cfg_central_source == "required" or self.cfg_online_source == "required"
+            or self.cfg_central_goal > 0 or self.cfg_online_goal > 0)
+        if not refresh and not ready:
+            pending.append("learning")
+        return pending
+
+    def task_active(self):
+        worker = getattr(self.screen_dashboard, "_worker", None)
+        return bool(worker and worker.isRunning())
+
+    def settings_locked(self):
+        panel = self.screen_dashboard
+        return (self._update_in_progress or getattr(panel, "_restart_pending", False)
+                or (self.task_active() and not panel.btn_stop.isEnabled()))
+
+    def run_task(self, refresh=False, instant=False):
+        if self.settings_locked() or (refresh and self.task_active()):
+            return
+        pending = self.pending_setup(refresh)
+        self._on_navigation(pending[0] if pending else "dashboard", instant=instant)
+        if not pending:
+            self.screen_dashboard.start_learning(refresh=refresh)
+
+    def after_save(self, key, guiding, start=False):
+        if start or self.task_active():
+            self.run_task()
+            return
+        dashboard = self.screen_dashboard
+        dashboard._set_goal_info(self)
+        dashboard.lbl_mode.setText("手动模式" if self.cfg_mode == "manual" else "自动模式")
+        if not getattr(dashboard, "_worker", None):
+            dashboard.prepare_saved_session()
+        if guiding and key in ("account", "runtime", "learning"):
+            pending = self.pending_setup()
+            self._on_navigation(pending[0] if pending else "dashboard")
+
+    def sync_current_page(self):
+        page = self._stack.currentWidget()
+        if isinstance(page, SettingsPage):
+            page.sync_actions()
 
     def show_identity(self, name):
         text = name.strip() or getattr(self, "cfg_username", "") or "当前账号"
@@ -4650,79 +3640,63 @@ class MainWindow(_BaseWindow):
         self.profile_item.setAccessibleName(text + " · 账号与登录")
 
     def _toggle_theme(self):
-        combo = self.screen_appearance.combo_theme
-        combo.setCurrentIndex(combo.findData("light" if _is_dark_theme() else "dark"))
+        self.screen_appearance.theme.setCurrentItem("light" if _is_dark_theme() else "dark")
 
-    def _on_navigation(self, key):
-        if key == "learning":
-            self.update_learning_navigation()
-        widget = self._main_pages.get(key)
-        if not widget:
-            return
-        if key == "mode":
-            self._screen_index = 3
-        elif key == "learning":
-            self._screen_index = 4
-            widget = self.screen_goal if self.cfg_mode == "auto" else self.screen_manual
-        elif key in ("account", "runtime", "exam", "appearance"):
-            self._screen_index = 1
-        elif key == "dashboard":
-            self._screen_index = 5
-        self._settings_mode = key != "dashboard"
-        if hasattr(widget, "step_bar"):
-            widget.step_bar.setVisible(not self._settings_mode)
-        self.switchTo(widget)
+    def _on_navigation(self, key, instant=False):
+        self.switchTo(self._main_pages[key], instant)
         self.navigationInterface.setCurrentItem(key)
 
-    def update_learning_navigation(self):
-        """根据当前模式更新侧栏的动态学习入口。"""
-        if not hasattr(self, "navigationInterface") or "learning" not in self.navigationInterface.panel.items:
+    def _check_update(self, *, manual=False):
+        if self._update_in_progress:
             return
-        item = self.navigationInterface.panel.items["learning"].widget
-        if getattr(self, "cfg_mode", "auto") == "manual":
-            item.setText("手动学习")
-            item.setIcon(FIF.LINK)
-        else:
-            item.setText("学习目标")
-            item.setIcon(FIF.FLAG)
+        if manual:
+            # A click during the startup check should share its result.
+            self._startup_check.stop()
+            self._manual_check = True
+            self.screen_appearance.show_check_status("正在获取最新版本信息…", busy=True)
+        if self._checking_update:
+            return
+        self._checking_update = True
 
-    def _check_update(self):
-        """检查是否有新版本（后台线程，避免阻塞GUI）。
-
-        拉取失败时保持静默（不打扰用户），但**绝不** emit "无需更新"，
-        否则界面会误显示"已是最新版本"。失败原因写入调试日志。
-        """
-        def _run():
+        def run():
             try:
-                self.update_check_signal.emit(check_for_update())
-            except Exception as e:
-                debug(f"自动检查更新失败: {type(e).__name__}: {e}")
-        threading.Thread(target=_run, daemon=True).start()
+                result = check_for_update()
+            except Exception as exc:
+                self.update_check_fail_signal.emit(str(exc) or "无法获取更新清单")
+            else:
+                self.update_check_signal.emit(result)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _finish_check(self, message):
+        manual = self._manual_check
+        self._manual_check = self._checking_update = False
+        if manual:
+            self.screen_appearance.show_check_status(message)
+        return manual
+
+    def _on_update_check_fail(self, message):
+        if self._finish_check(f"检查失败，{message}"):
+            InfoBar.error("检查失败", message, parent=self, position=InfoBarPosition.TOP_RIGHT)
+        else:
+            debug(f"自动检查更新失败: {message}")
 
     def _on_update_result(self, result):
         latest, needs_update, notes, download_urls = result
-        try:
-            if needs_update:
-                msg = f"当前版本: v{CURRENT_VERSION}\n最新版本: v{latest}"
-                if notes:
-                    msg += f"\n\n更新内容:\n{notes}"
-                dlg = Dialog(
-                    "发现新版本",
-                    msg,
-                    self
-                )
-                style_moisten_dialog(dlg)
-                dlg.cancelButton.setText("稍后")
-                dlg.yesButton.setText("立即更新")
-                if dlg.exec():
-                    self._do_update(download_urls)
-        except:
-            pass
+        if not needs_update:
+            message = f"已是最新版本 v{CURRENT_VERSION}"
+            if self._finish_check(message):
+                InfoBar.success("检查更新", message, parent=self, position=InfoBarPosition.TOP_RIGHT)
+            return
+
+        self._finish_check(f"发现新版本 v{latest}")
+        prompt = UpdatePrompt(self, latest, notes)
+        prompt.accepted.connect(lambda: self._do_update(download_urls))
+        prompt.open()
 
     def _do_update(self, download_urls):
         """下载新版本并替换自己"""
         import platform as _plat
-        from PySide6.QtWidgets import QProgressDialog
 
         # 选择对应平台的下载链接
         if _plat.system() == "Windows":
@@ -5010,61 +3984,38 @@ class MainWindow(_BaseWindow):
         QTimer.singleShot(500, QApplication.instance().quit)
 
     def _load_saved_config(self):
-        """加载保存的配置，返回是否有完整配置"""
+        """Read saved settings without requesting access to credentials."""
+        cfg = read_config(CONFIG_PATH)
+        self.has_runtime = "workers" in cfg
+        self.cfg_mode = "manual" if cfg.get("mode") == "manual" else "auto"
+        self.cfg_manual_urls = cfg.get("manual_urls") or []
         try:
-            if not os.path.exists(CONFIG_PATH):
-                return False
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-            # 先恢复模式与手动URL（即使配置不完整返回 False，也要恢复，
-            # 供手动页回填与手动模式自动开始使用）
-            self.cfg_mode = cfg.get("mode", "auto")
-            self.cfg_manual_urls = cfg.get("manual_urls", [])
-            if "workers" not in cfg:
-                return False
-            try:
-                self.cfg_workers = max(1, min(20, int(cfg.get("workers", 5))))
-            except (TypeError, ValueError):
-                self.cfg_workers = 5
-            self.cfg_headless = cfg.get("headless", True)
-            default_browser = "chrome"  # 默认使用系统 Chrome
-            self.cfg_browser = cfg.get("browser", default_browser)
-            self.cfg_chrome_path = cfg.get("chrome_path", "")
-            self.cfg_auto_login = bool(cfg.get("auto_login", True))
-            self.cfg_central_goal = cfg.get("central_goal", 0)
-            self.cfg_online_goal = cfg.get("online_goal", 0)
-            self.cfg_central_mode = cfg.get("central_mode", "target")
-            self.cfg_online_mode = cfg.get("online_mode", "target")
-            self.cfg_central_source = cfg.get("central_source", "custom")
-            self.cfg_online_source = cfg.get("online_source", "custom")
-            # 向后兼容旧格式：仅当新格式字段未设置时才回退旧 study_goal
-            if cfg.get("study_goal", 0) > 0 and not (self.cfg_central_goal or self.cfg_online_goal):
-                if cfg.get("goal_type") == "central":
-                    self.cfg_central_goal = cfg["study_goal"]
-                else:
-                    self.cfg_online_goal = cfg["study_goal"]
-            self.cfg_tags = cfg.get("selected_tags", [])
-            self.cfg_theme_mode = normalize_theme_mode(cfg.get("theme_mode", "auto"))
-            self.cfg_reduced_motion = bool(cfg.get("reduced_motion", False))
-            # 考试自动答题（DeepSeek）
-            self.cfg_exam_enabled = bool(cfg.get("exam_enabled", False))
-            self.cfg_deepseek_api_key = deobfuscate_secret(cfg.get("deepseek_api_key", ""))
-            self.cfg_deepseek_model = cfg.get("deepseek_model", "") or DEEPSEEK_DEFAULT_MODEL
-            self.cfg_deepseek_thinking = bool(cfg.get("deepseek_thinking", False))
-            (self.cfg_exam_delay_min,
-             self.cfg_exam_delay_max) = _exam_delay_bounds(cfg.get("exam_delay_min"),
-                                                           cfg.get("exam_delay_max"))
-            # 加载账号
-            creds_path = USER_CREDENTIALS_PATH
-            if os.path.exists(creds_path):
-                with open(creds_path, "r", encoding="utf-8") as f:
-                    creds = json.load(f)
-                self.cfg_username = creds.get("username", "")
-                self.show_identity(self.cfg_username)
-                self.cfg_password = ""  # Only read after the user chooses saved sign-in.
-            return bool(self.cfg_username)
-        except:
-            return False
+            self.cfg_workers = min(20, max(1, int(cfg.get("workers", 5))))
+        except (TypeError, ValueError):
+            self.cfg_workers = 5
+        self.cfg_headless = bool(cfg.get("headless", True))
+        self.cfg_browser = "chromium" if cfg.get("browser") == "chromium" else "chrome"
+        self.cfg_chrome_path = cfg.get("chrome_path", "")
+        self.cfg_auto_login = bool(cfg.get("auto_login", True))
+        for key, goal in normalized_goals(cfg).items():
+            setattr(self, f"cfg_{key}_goal", goal["value"])
+            setattr(self, f"cfg_{key}_mode", goal["mode"])
+            setattr(self, f"cfg_{key}_source", goal["source"])
+        self.cfg_tags = cfg.get("selected_tags", [])
+        self.cfg_theme_mode = normalize_theme_mode(cfg.get("theme_mode", "auto"))
+        self.cfg_reduced_motion = bool(cfg.get("reduced_motion", False))
+        self.cfg_exam_enabled = bool(cfg.get("exam_enabled", False))
+        self.cfg_deepseek_api_key = deobfuscate_secret(cfg.get("deepseek_api_key", ""))
+        self.cfg_deepseek_model = cfg.get("deepseek_model", "") or DEEPSEEK_DEFAULT_MODEL
+        self.cfg_deepseek_thinking = bool(cfg.get("deepseek_thinking", False))
+        self.cfg_exam_delay_min, self.cfg_exam_delay_max = _exam_delay_bounds(
+            cfg.get("exam_delay_min"), cfg.get("exam_delay_max"))
+        creds = read_config(USER_CREDENTIALS_PATH)
+        username = creds.get("username", "")
+        if username != getattr(self, "cfg_username", "") or not self.cfg_auto_login:
+            self.cfg_password = ""
+        self.cfg_username = username
+        self.has_password = bool(creds.get("password") or creds.get("keychain"))
 
     def mousePressEvent(self, event):
         if sys.platform != "darwin":  # macOS原生窗口自带拖拽
@@ -5080,69 +4031,6 @@ class MainWindow(_BaseWindow):
 
     def mouseReleaseEvent(self, event):
         self._drag_pos = None
-
-    def next_screen(self):
-        """根据当前界面和模式决定下一个界面
-        索引：0欢迎 1配置 2登录 3模式 4目标/手动 5仪表盘"""
-        self._screen_index += 1
-
-        if self._screen_index == 1:
-            # 欢迎 → 配置
-            self.switchTo(self.screen_config)
-        elif self._screen_index == 2:
-            # 配置 → 登录
-            self.switchTo(self.screen_login)
-        elif self._screen_index == 3:
-            # 登录 → 模式
-            self.switchTo(self.screen_mode)
-        elif self._screen_index == 4:
-            # 模式 → 目标(自动) 或 手动URL(手动)
-            if self.cfg_mode == "auto":
-                self.switchTo(self.screen_goal)
-            else:
-                self.switchTo(self.screen_manual)
-        elif self._screen_index == 5:
-            # 目标/手动 → 仪表盘，或启动时恢复配置自动进入
-            self._in_main_shell = True
-            self._settings_mode = False
-            self.set_navigation_visible(True)
-            self.navigationInterface.setCurrentItem("dashboard")
-            self.switchTo(self.screen_dashboard)
-            self.screen_dashboard.start_learning()
-
-    def go_to_manual(self):
-        """从模式选择跳到手动URL输入"""
-        self._screen_index = 4
-        if hasattr(self, "update_learning_navigation"):
-            self.update_learning_navigation()
-        self.switchTo(self.screen_manual)
-
-    def show_mode_screen(self):
-        """从手动URL输入返回模式选择"""
-        self._screen_index = 3
-        self._settings_mode = False
-        self.set_navigation_visible(self._in_main_shell)
-        self.switchTo(self.screen_mode)
-
-    def show_settings(self):
-        """兼容旧调用：从仪表盘打开运行与浏览器设置。"""
-        self._screen_index = 1
-        self._in_main_shell = True
-        self._settings_mode = True
-        self.set_navigation_visible(True)
-        self.navigationInterface.setCurrentItem("runtime")
-        self.switchTo(self.screen_runtime)
-
-    def return_to_dashboard(self, restart: bool = False):
-        """从侧栏设置页返回仪表盘，并按需重新启动当前学习会话。"""
-        self._screen_index = 5
-        self._in_main_shell = True
-        self._settings_mode = False
-        self.set_navigation_visible(True)
-        self.navigationInterface.setCurrentItem("dashboard")
-        self.switchTo(self.screen_dashboard)
-        if restart:
-            self.screen_dashboard.start_learning()
 
 
 # ─── Entry ─────────────────────────────────────────────────────────
@@ -5185,6 +4073,8 @@ def main():
         _main()
     except Exception as e:
         if sys.argv[1:] == ["--check-ui"]:
+            import traceback
+            traceback.print_exc()
             sys.exit(1)
         import traceback
         try:
@@ -5261,22 +4151,49 @@ def _main():
     if sys.argv[1:] == ["--check-ui"]:
         # Exercise the frozen Qt plugins and resources without loading saved accounts.
         from PySide6.QtTest import QTest
+        from PySide6.QtCore import QObject
 
+        class StartupWindows(QObject):
+            def eventFilter(self, obj, event):
+                # A widget shown before parenting can disappear before a screenshot.
+                if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+                    if not isinstance(obj, MainWindow):
+                        unexpected.append(type(obj).__name__)
+                return False
+
+        unexpected = []
+        watcher = StartupWindows()
+        app.installEventFilter(watcher)
         window = MainWindow()
         window.showNormal()
         window.resize(1280, 850)
         panel = window.screen_dashboard
-        panel.prepare_saved_session()
         QTest.qWait(350)
+        app.removeEventFilter(watcher)
+        if unexpected:
+            raise RuntimeError(f"启动时意外显示独立窗口 {unexpected}")
         nav = window.navigationInterface.panel
         widths = []
-        for mode in ("auto", "manual"):
-            window.cfg_mode = mode
+        if window._stack.currentWidget() != window.screen_runtime:
+            raise RuntimeError("初次设置未进入运行与浏览器")
+        QTest.mouseClick(window.screen_runtime.primary, Qt.LeftButton)
+        account = window.screen_account
+        if window._stack.currentWidget() != account or account.primary.isEnabled():
+            raise RuntimeError("账号引导未正确显示")
+        account.input_user.setText("Moisten-UI-Test")
+        QTest.mouseClick(account.login_mode.items["manual"], Qt.LeftButton)
+        QTest.mouseClick(account.primary, Qt.LeftButton)
+        learning = window.screen_learning
+        if window._stack.currentWidget() != learning or window.pending_setup() != ["learning"]:
+            raise RuntimeError("账号设置后未进入学习设置")
+        QTest.mouseClick(learning.goals[0].source.items["required"], Qt.LeftButton)
+        QTest.mouseClick(learning.secondary, Qt.LeftButton)
+        if window._stack.currentWidget() != panel or window.pending_setup() or window.task_active():
+            raise RuntimeError("仅保存后应进入概览并等待开始")
+        for _ in range(2):
             widths.append(nav.items["dashboard"].widget.width())
-            for route, expected in (("mode", "mode"), ("runtime", "runtime"), ("exam", "exam"),
-                                    ("appearance", "appearance"), ("learning", "goal" if mode == "auto" else "manual"),
-                                    ("account", "account"), ("dashboard", "dashboard"),
-                                    ("profile", "account"), ("dashboard", "dashboard")):
+            for route in ("learning", "runtime", "exam", "appearance", "account", "dashboard", "profile", "dashboard"):
+                expected = "account" if route == "profile" else route
                 item = nav.items[route].widget
                 QTest.mouseClick(item.itemWidget, Qt.LeftButton)
                 app.processEvents()
@@ -5298,8 +4215,7 @@ def _main():
             raise RuntimeError("工作台渲染自检失败")
         window.hide()
         return
-    window = MainWindow()
-    window.show()
+    window = MainWindow()  # 主窗口在显示启动画面时已打开。
     sys.exit(app.exec())
 
 
