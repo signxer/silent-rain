@@ -10,6 +10,13 @@ name: Build Native
 #   * 手动触发 → 只构建，不发布（便于验证）
 on:
   workflow_call:
+    inputs:
+      sign_feed:
+        type: boolean
+        default: false
+    secrets:
+      SPARKLE_PRIVATE_KEY:
+        required: true
   push:
     tags:
       - 'native-v*'
@@ -143,6 +150,11 @@ jobs:
           test -x "$BIN" || { echo "::error::未找到 Swift 产物"; exit 1; }
           cp "$BIN" "$APP/Contents/MacOS/MoistenNative"
 
+          FRAMEWORK="$(dirname "$BIN")/Sparkle.framework"
+          test -x "$FRAMEWORK/Versions/Current/Autoupdate"
+          ditto "$FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
+          otool -L "$APP/Contents/MacOS/MoistenNative" | grep '@rpath/Sparkle.framework/'
+
           # 引擎可执行
           ditto native/Engine/dist/MoistenEngine "$APP/Contents/Resources/engine"
           chmod +x "$APP/Contents/Resources/engine/MoistenEngine"
@@ -168,9 +180,19 @@ jobs:
           <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
           <key>NSHighResolutionCapable</key><true/>
           <key>NSPrincipalClass</key><string>NSApplication</string>
+          <key>SUFeedURL</key><string>https://github.com/signxer/Moisten/releases/latest/download/appcast.xml</string>
+          <key>SUEnableAutomaticChecks</key><true/>
+          <key>SUAllowsAutomaticUpdates</key><false/>
+          <key>SURequireSignedFeed</key><true/>
+          <key>SUSignedFeedFailureExpirationInterval</key><real>0</real>
+          <key>SUVerifyUpdateBeforeExtraction</key><true/>
+          <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
+          <key>SUAllowsPackageUpdates</key><false/>
+          <key>SUEnableJavaScript</key><false/>
           </dict></plist>
           PLIST
           /usr/bin/sed -i '' "s/__VERSION__/${{ steps.version.outputs.VERSION }}/g" "$APP/Contents/Info.plist"
+          plutil -insert SUPublicEDKey -string "$(cat native/Resources/SparklePublicKey.txt)" "$APP/Contents/Info.plist"
           plutil -lint "$APP/Contents/Info.plist"
 
           codesign --force --deep --sign - "$APP"
@@ -190,6 +212,16 @@ jobs:
           MOISTEN_UPGRADE_VERSION: ${{ steps.version.outputs.VERSION }}
         run: swift test --package-path native --filter UpdateTests
 
+      - name: Sign the update ZIP and appcast
+        if: inputs.sign_feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: python3 packaging/sparkle_feed.py dist
+
+      - name: Check the embedded public key and reject tampered feeds
+        if: inputs.sign_feed
+        run: python3 packaging/check_sparkle.py dist/Moisten.app dist/appcast.xml
+
       - name: Package and verify drag-to-install DMG
         run: |
           python3 -m pip install dmgbuild==1.6.5
@@ -202,6 +234,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            dist/appcast.xml
           if-no-files-found: error
           retention-days: 7
 

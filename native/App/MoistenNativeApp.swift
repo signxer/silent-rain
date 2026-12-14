@@ -7,17 +7,7 @@ enum MoistenEntry {
     static func main() async {
         // Run the exact network stack in the signed app, without starting a learning session.
         if Array(CommandLine.arguments.dropFirst()) == ["--check-update"] {
-            let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-            do {
-                let release = try await NativeRelease.check(current: current)
-                print("current=\(current) latest=\(release.latest) needs_update=\(release.needsUpdate)")
-                print(release.preferredDownloadURL ?? "")
-                print("size=\(release.size) sha256=\(release.digest)")
-            } catch {
-                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-                exit(1)
-            }
-            return
+            exit(await SparkleUpdater.probe())
         }
         MoistenNativeApp.main()
     }
@@ -27,15 +17,18 @@ enum MoistenEntry {
 struct MoistenNativeApp: App {
     @NSApplicationDelegateAdaptor(MoistenAppDelegate.self) private var appDelegate
     @StateObject private var model = WorkspaceModel()
+    @StateObject private var updater = SparkleUpdater()
 
     var body: some Scene {
         Window("润物", id: "workspace") {
             WorkspaceView()
                 .environmentObject(model)
+                .environmentObject(updater)
                 .preferredColorScheme(model.configuration.colorScheme)
                 .frame(minWidth: 820, minHeight: 600)
                 .task {
                     appDelegate.engine = model.engine
+                    updater.start(model: model)
                     await model.bootstrap()
                 }
         }
@@ -44,10 +37,9 @@ struct MoistenNativeApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
-                    model.page = .appearance
-                    Task { await model.checkForUpdate() }
+                    updater.check()
                 }
-                .disabled(model.checkingUpdate || model.version == "—" || model.installationRequested)
+                .disabled(!updater.canCheck || model.installationRequested)
             }
             CommandMenu("学习") {
                 Button("开始学习") { Task { await model.start() } }
@@ -125,7 +117,7 @@ struct WorkspaceView: View {
     @State private var themeError: String?
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var entryOffset: CGFloat = 0
-    @StateObject private var updater = UpdateInstaller()
+    @EnvironmentObject private var updater: SparkleUpdater
 
     var reducedMotion: Bool { accessibilityReduceMotion || model.configuration.reducedMotion }
 
@@ -213,9 +205,6 @@ struct WorkspaceView: View {
             PendingLearningPrompts()
                 .interactiveDismissDisabled()
         }
-        .onChange(of: updater.failureID) {
-            model.finishInstallation()
-        }
         .preferredColorScheme(model.configuration.colorScheme)
     }
 
@@ -236,7 +225,7 @@ struct WorkspaceView: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .help("展开侧边栏")
                 .accessibilityLabel("展开侧边栏")
-                SidebarPages(selection: sidebarSelection, compact: true, hasUpdate: model.update?.needsUpdate == true,
+                SidebarPages(selection: sidebarSelection, compact: true, hasUpdate: updater.availableVersion != nil,
                              reducedMotion: reducedMotion)
                 Spacer()
                 Button {
@@ -273,7 +262,7 @@ struct WorkspaceView: View {
             .padding(.leading, 16)
             .padding(.top, 10)
 
-            SidebarPages(selection: sidebarSelection, compact: false, hasUpdate: model.update?.needsUpdate == true,
+            SidebarPages(selection: sidebarSelection, compact: false, hasUpdate: updater.availableVersion != nil,
                          reducedMotion: reducedMotion)
                 .padding(.horizontal, 10)
             Spacer(minLength: 0)

@@ -317,9 +317,6 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var startedAt: Date?
     @Published private(set) var endedAt: Date?
     @Published private(set) var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    @Published private(set) var checkingUpdate = false
-    @Published private(set) var update: UpdateInfo?
-    @Published private(set) var updateError: String?
     @Published private(set) var connected = false
     @Published private(set) var installationRequested = false
     let engine = EngineClient()
@@ -431,7 +428,6 @@ final class WorkspaceModel: ObservableObject {
             status = .ready
             // Engine startup can finish after the user has navigated to settings.
             if page == .dashboard, let first = setup.remaining.first { page = first }
-            Task { await checkForUpdate() }
         } catch {
             status = .failed
             message = error.localizedDescription
@@ -578,38 +574,10 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func checkForUpdate() async {
-        guard !checkingUpdate, !installationRequested, version != "—" else { return }
-        checkingUpdate = true
-        updateError = nil
-        defer { checkingUpdate = false }
-        do {
-            update = try await NativeRelease.check(current: version)
-        } catch {
-            // Some networks filter URLSession and the system curl backend differently.
-            let reason = error.localizedDescription
-            if connected, let result = try? await engine.request("update.check", [
-                "channel": "native", "current": version,
-            ], timeout: 18) {
-                update = UpdateInfo(from: result)
-            } else {
-                update = nil
-                updateError = reason
-            }
-        }
-    }
-
-    func prepareForInstall() async -> Bool {
-        guard !installationRequested else { return false }
+    func prepareForInstall() {
         installationRequested = true
         restartAfterStop = false
-        if status == .running { await stop() }
-        for _ in 0..<900 {
-            if !active { return true }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        installationRequested = false
-        return false
+        if status == .running { Task { await stop() } }
     }
 
     func finishInstallation() {

@@ -2,15 +2,28 @@ import XCTest
 @testable import MoistenNative
 
 final class UpdateTests: XCTestCase {
+    func testSparkleUsesMirrorThenOneDirectRetry() throws {
+        let url = try XCTUnwrap(URL(string: "https://github.com/signxer/Moisten/releases/download/v2.7.9/Moisten-2.7.9-native-macOS.zip"))
+        var route = UpdateRoute()
+        XCTAssertEqual(route.destination(for: url, version: "2.7.9").absoluteString,
+                       "https://v4.gh-proxy.org/" + url.absoluteString)
+        XCTAssertTrue(route.downloadFailed(URLError(.timedOut)))
+        XCTAssertEqual(route.destination(for: url, version: "2.7.9"), url)
+        XCTAssertFalse(route.downloadFailed(URLError(.cannotConnectToHost)))
+        XCTAssertNotEqual(route.destination(for: url, version: "2.7.9"), url)
+        XCTAssertFalse(route.downloadFailed(URLError(.cancelled)))
+        XCTAssertNotEqual(route.destination(for: url, version: "2.7.9"), url)
+        XCTAssertFalse(route.downloadFailed(CancellationError()))
+        XCTAssertEqual(route.destination(for: url, version: "2.8.0"), url)
+    }
+
     @MainActor
-    func testTerminationLeavesUpdaterTaskBeforeEnteringAppKit() async {
-        let callback = expectation(description: "termination on the main run loop")
-        UpdateInstaller.scheduleTermination {
-            XCTAssertTrue(Thread.isMainThread)
-            XCTAssertFalse(withUnsafeCurrentTask { $0 != nil }, "Still in a Swift task")
-            callback.fulfill()
-        }
-        await fulfillment(of: [callback], timeout: 3)
+    func testInstallationGatesNewTasks() async {
+        let model = WorkspaceModel()
+        model.prepareForInstall()
+        XCTAssertTrue(model.installationRequested)
+        model.finishInstallation()
+        XCTAssertFalse(model.installationRequested)
     }
 
     func testDigestAndLength() throws {
@@ -18,9 +31,9 @@ final class UpdateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         try Data("abc".utf8).write(to: file)
         let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        XCTAssertNoThrow(try UpdateInstaller.verifyArchive(file, digest: sha, size: 3))
-        XCTAssertThrowsError(try UpdateInstaller.verifyArchive(file, digest: sha, size: 4))
-        XCTAssertThrowsError(try UpdateInstaller.verifyArchive(file, digest: "wrong", size: 3))
+        XCTAssertNoThrow(try LegacyInstaller.verifyArchive(file, digest: sha, size: 3))
+        XCTAssertThrowsError(try LegacyInstaller.verifyArchive(file, digest: sha, size: 4))
+        XCTAssertThrowsError(try LegacyInstaller.verifyArchive(file, digest: "wrong", size: 3))
     }
 
     func testPackagedUpgradeAndRollback() throws {
@@ -37,12 +50,12 @@ final class UpdateTests: XCTestCase {
         let marker = installed.appendingPathComponent("original")
         try fm.createDirectory(at: installed, withIntermediateDirectories: true)
         try Data("old".utf8).write(to: marker)
-        XCTAssertTrue(UpdateInstaller.isWritableInstallation(installed))
-        XCTAssertThrowsError(try UpdateInstaller.replaceApp(at: installed, with: zip,
+        XCTAssertTrue(LegacyInstaller.isWritableInstallation(installed))
+        XCTAssertThrowsError(try LegacyInstaller.replaceApp(at: installed, with: zip,
             expectedVersion: "999.99.99", relaunch: { _ in XCTFail("wrong version launched") }))
         XCTAssertTrue(fm.fileExists(atPath: marker.path))
         var attempted = false
-        XCTAssertThrowsError(try UpdateInstaller.replaceApp(at: installed, with: zip,
+        XCTAssertThrowsError(try LegacyInstaller.replaceApp(at: installed, with: zip,
             expectedVersion: version, relaunch: { app in
                 attempted = true
                 XCTAssertFalse(fm.fileExists(atPath: marker.path))
@@ -50,7 +63,7 @@ final class UpdateTests: XCTestCase {
             }))
         XCTAssertTrue(attempted)
         XCTAssertTrue(fm.fileExists(atPath: marker.path))
-        try UpdateInstaller.replaceApp(at: installed, with: zip, expectedVersion: version) { app in
+        try LegacyInstaller.replaceApp(at: installed, with: zip, expectedVersion: version) { app in
             XCTAssertEqual(app.path, installed.path)
             XCTAssertTrue(fm.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/MoistenNative").path))
         }
@@ -181,6 +194,6 @@ extension UpdateTests {
             XCTAssertEqual(source, .mirror)
         }
         print("Verified \(source.rawValue) · \(info.size) bytes · \(info.digest)")
-        try UpdateInstaller.verifyArchive(temp, digest: info.digest, size: info.size)
+        try LegacyInstaller.verifyArchive(temp, digest: info.digest, size: info.size)
     }
 }

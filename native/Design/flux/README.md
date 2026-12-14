@@ -72,7 +72,7 @@ alpha  = 基础明度 × 展开度 × (1 − 0.83 × drift)
 | 标签和断点 | PendingLearningPrompts、learner.prompt_reply | 用 run_id 与 prompt_id 分离并发决策。上次标签默认沿用 10 秒，重新选择 30 秒，断点续页 10 秒。翻页、详情与线程使用独立标签页 |
 | 考试设置 | ExamSettingsView、exam.test_connection | 开关、密钥留空沿用、模型、思考、每题 0–600 秒范围。未通过、已通过、未答分别使用引擎给出的超时和默认值 |
 | 日志与恢复 | LogsPanel、engine.log、learner.cancel | 最新 500 条，可按信息、成功、警告、错误过滤。搜索与级别取交集，复制当前结果。手动滚动退出跟随，向下按钮恢复，隐藏后统计未读 |
-| 更新 | UpdateInstaller、update.check | 从 signxer/Moisten 稳定发布中只取同版本的 -native-macOS.zip，ZIP 用于应用内更新，DMG 用于手动安装。先停止任务再校验版本和签名，失败尝试回滚 |
+| 更新 | SparkleUpdater、SPUUpdater | 侧栏提示新版本，应用菜单和「外观与更新」共用检查入口。Sparkle 验证清单与 ZIP 签名，确认安装后先停止学习再重启。DMG 供手动安装。 |
 
 - 主视觉的百分比来自当前线程，切换线程改变这个值。本次目标为各启用阶段的有效新增量之和除以应补总量，各阶段最多计至目标。跳过的阶段保留应训参考值。
 - 示例中基线 20，累计 22.5，目标 24。单课 68%，累计环 93.75%，本次目标 62.5%，本次已学 2.5。网络自学应训 28、已获 16，本次未启用。不得混用这些数字。

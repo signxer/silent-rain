@@ -693,20 +693,14 @@ struct ExamSettingsView: View {
 
 struct AppearanceView: View {
     @EnvironmentObject private var model: WorkspaceModel
-    @ObservedObject var updater: UpdateInstaller
+    @ObservedObject var updater: SparkleUpdater
     @State private var feedback: String?
     @State private var saving = false
-    @State private var confirmUpdate = false
 
     var body: some View {
         SettingsScaffold(title: "外观与更新", detail: "选择显示方式并管理原生版软件更新。") {
             appearanceSettings
             updateSettings
-        }
-        .confirmationDialog("安装软件更新", isPresented: $confirmUpdate, titleVisibility: .visible) {
-            Button("安装并重启") { Task { await install() } }
-        } message: {
-            Text("安装前会先安全停止学习，并保留学习进度。")
         }
     }
 
@@ -736,45 +730,23 @@ struct AppearanceView: View {
 
     private var updateSettings: some View {
         SectionSurface(title: "软件更新", icon: "arrow.down.circle") {
-            SettingLine(title: model.version == "—" ? "当前版本" : "当前版本 \(model.version)", detail: updateStatus) {
-                HStack {
-                    Button(model.checkingUpdate ? "检查中…" : "检查更新") {
-                        Task { await model.checkForUpdate() }
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(model.version == "—" || model.checkingUpdate || model.installationRequested)
-                    if let update = model.update, update.needsUpdate, update.preferredDownloadURL != nil {
-                        Button("更新到 \(update.latest)") { confirmUpdate = true }
-                            .buttonStyle(.glassProminent)
-                            .disabled(model.installationRequested || model.checkingUpdate)
-                    }
+            SettingLine(title: "当前版本 \(model.version)", detail: updater.status) {
+                Button(updater.availableVersion.map { "查看更新 \($0)" } ?? "检查更新…") {
+                    updater.check()
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(!updater.canCheck || model.installationRequested)
             }
-            if updater.failed != nil || model.updateError != nil {
+            SettingLine(title: "自动检查更新", detail: "安装前会请你确认，并先停止学习任务。") {
+                Toggle("自动检查更新", isOn: Binding(
+                    get: { updater.automatic },
+                    set: { updater.setAutomatic($0) }
+                )).labelsHidden().toggleStyle(.switch).disabled(!updater.started)
+            }
+            if updater.failed {
                 Link("前往发布页手动下载", destination: URL(string: "https://signxer.github.io/Moisten/")!)
             }
-            if model.update?.needsUpdate == true, let notes = model.update?.notes, !notes.isEmpty {
-                Text(notes).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            if model.installationRequested || updater.failed != nil {
-                if updater.progress > 0 {
-                    ProgressView(value: updater.progress)
-                } else if updater.failed == nil {
-                    ProgressView().controlSize(.small)
-                }
-                Text(updater.failed ?? (updater.status.isEmpty ? "正在结束学习任务…" : updater.status))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
         }
-    }
-
-    private var updateStatus: String {
-        if let error = model.updateError { return error }
-        if let update = model.update {
-            if update.preferredDownloadURL == nil { return "暂无可安装的原生更新包" }
-            return update.needsUpdate ? "可更新至 \(update.latest)" : "已是最新原生版本"
-        }
-        return "启动后自动检查原生版本。"
     }
 
     private func appearanceBinding<Value>(_ key: String, _ value: Value) -> Binding<Value> {
@@ -792,18 +764,6 @@ struct AppearanceView: View {
         })
     }
 
-    private func install() async {
-        guard let update = model.update, let url = update.preferredDownloadURL else { return }
-        guard UpdateInstaller.isWritableInstallation(Bundle.main.bundleURL) else {
-            feedback = "请先将 Moisten 拖到可写的应用程序文件夹，退出安装盘中的副本后重新打开。"
-            return
-        }
-        guard await model.prepareForInstall() else {
-            feedback = "等待任务停止超时，请停止学习后重试。"
-            return
-        }
-        updater.install(from: url, expectedVersion: update.latest, digest: update.digest, size: update.size)
-    }
 }
 
 struct PendingLearningPrompts: View {

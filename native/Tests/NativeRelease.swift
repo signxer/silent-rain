@@ -1,3 +1,4 @@
+@testable import MoistenNative
 import Foundation
 
 /// Use the app's own network context (system proxy, trust store and network filters).
@@ -42,7 +43,7 @@ enum NativeRelease {
                       var digest = (asset["sha256"] ?? asset["digest"]) as? String else { continue }
                 if digest.hasPrefix("sha256:") { digest.removeFirst(7) }
                 let link = "https://github.com/signxer/Moisten/releases/download/\(tag)/\(file)"
-                guard UpdateInstaller.nativeArchive(link, version: version) != nil,
+                guard UpdateRoute.nativeArchive(link, version: version) != nil,
                       digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { continue }
                 let notes = (release["notes"] ?? release["body"]) as? String ?? ""
                 matches.append(UpdateInfo(from: [

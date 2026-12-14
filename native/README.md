@@ -27,11 +27,21 @@ swift run --package-path native
 
 配置使用 `config.get` 和 `config.set`。`account.get` 只返回账号和登录状态。用户选择使用已存密码后才调用 `account.unlock`，凭据仅在本次引擎进程中复用。选择本次手动登录时，`learner.start` 或 `learner.refresh_hours` 传入 `manual_login: true`，不修改长期偏好。`account.save` 仅在提交新密码时写入钥匙串。
 
-原生更新从 [Moisten 发布仓库](https://github.com/signxer/Moisten/releases) 的稳定版本中选择带有 `-native-macOS.zip` 的文件。安装前先停止当前任务、校验应用版本与签名，替换失败时尝试恢复旧应用。
+## Mac 软件更新
 
+从 2.7.9 起，安装版使用 [Sparkle 2](https://sparkle-project.org/documentation/)。启动时静默检查，后续按 Sparkle 的周期检查。可在「外观与更新」关闭自动检查，或从应用菜单手动检查。下载和安装需要用户确认。点击安装并重启后，润物会先请求停止学习，最多等待 30 秒，再进入正常退出流程。直接用 SwiftPM 运行的开发版没有正式应用包，更新入口会提示使用安装版。
 
-## 网络诊断
+更新清单位于 [公开发布仓库的 appcast.xml](https://github.com/signxer/Moisten/releases/latest/download/appcast.xml)。GitHub 连接失败时通过镜像再检查一次。原生 ZIP 优先经 v4.gh-proxy.org 下载。镜像传输失败后，Sparkle 会重新检查更新并改用 GitHub 直连，可能需要再次点击安装。取消下载或签名不符时停止更新。Windows 和旧版 Mac 继续使用 releases.json 和原有 ZIP 文件名。
 
-运行 `/Applications/Moisten.app/Contents/MacOS/MoistenNative --check-update`，用实际应用的 URLSession 查询 GitHub Pages、Raw 与 Releases API。只输出版本、原生 ZIP 地址、大小和 SHA-256，失败时输出域名与错误信息。此命令不读取账号、不启动学习、不安装更新。
+### 发布与验签
 
-图形界面在 URLSession 无法取得有效清单时，还会用内置引擎调用系统 curl 重试。更新器拒绝只读卷、隔离运行路径、错误版本或不完整包。更新包优先经 v4.gh-proxy.org 镜像整包下载。镜像失败或文件校验不符时，清除临时文件并通过 GitHub 直连按 1 MiB 分段下载，慢速连接使用系统 curl 重试，所有分段均校验字节范围。下载后先校验大小和哈希，用 ditto 解包并验证应用标识、版本、签名与可执行文件。原子交换成功后启动独立进程等待旧应用退出。重启进程未能创建时立即交换回旧版。
+1. 更新根目录的 VERSION 和 CHANGELOG.md。正式发布用 v 开头的版本标签触发 Build & Release。单独运行 Build Native 用于验证构建，不更新公开清单。
+2. SwiftPM 按 Package.resolved 获取框架和签名工具。CI 将 Sparkle.framework 连同辅助程序嵌入应用，并把 Resources/SparklePublicKey.txt 的公钥写入 SUPublicEDKey。
+3. 只有签名步骤会读取 GitHub Actions 的 SPARKLE_PRIVATE_KEY。签名工具通过标准输入接收密钥，分别签署原生 ZIP 与 appcast.xml。私钥的本机备份位于登录钥匙串，账户为 com.moisten.native.release。不要将私钥写入仓库或日志。更换密钥前必须安排旧客户端能够验证的迁移版本。
+4. CI 用临时应用副本验证已安装最新版、发现新版和拒绝被篡改清单三种情况。公钥与签名不匹配时停止发布。上传后校验文件摘要，再由打包后的应用读取公开清单。任何清单改动都需要重新签名。
+
+Sparkle 签名用于验证更新来源和内容。应用本身仍使用临时签名，尚未经过 Apple Developer ID 签名与公证。
+
+### 网络诊断
+
+运行 `/Applications/Moisten.app/Contents/MacOS/MoistenNative --check-update` 可用安装版的 Sparkle 读取并验证清单。成功时输出当前版本、清单版本和是否需要更新，失败时返回非零退出码。此命令不启动学习引擎、不读取账号，也不安装更新。

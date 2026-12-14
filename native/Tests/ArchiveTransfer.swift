@@ -1,3 +1,4 @@
+@testable import MoistenNative
 import Foundation
 
 /// Fetch bounded ranges so a stalled connection only costs one block. A server
@@ -119,7 +120,7 @@ enum ArchiveTransfer {
             do {
                 try await receive(source, temp)
                 try Task.checkCancellation()
-                try UpdateInstaller.verifyArchive(temp, digest: digest, size: size)
+                try LegacyInstaller.verifyArchive(temp, digest: digest, size: size)
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }

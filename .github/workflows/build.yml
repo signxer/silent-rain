@@ -19,6 +19,10 @@ permissions:
 jobs:
   native:
     uses: ./.github/workflows/build-native.yml
+    with:
+      sign_feed: true
+    secrets:
+      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   # ── Windows ──
   build-windows:
@@ -100,7 +104,10 @@ jobs:
 
       - name: Validate all packages and generate release metadata
         run: |
+          # Keep the three-package schema used by Windows and pre-Sparkle Macs.
+          mv artifacts/native-macos/appcast.xml /tmp/appcast.xml
           python3 packaging/release_manifest.py > /tmp/releases.json
+          mv /tmp/appcast.xml artifacts/native-macos/appcast.xml
           cat /tmp/releases.json
 
       # Keep a copy beside the source tag for reproducibility.
@@ -126,8 +133,11 @@ jobs:
           fi
           gh api "repos/$RELEASE_REPO/releases/tags/$TAG" > /tmp/published.json
           python3 - <<'PY'
-          import json
+          import hashlib, json, pathlib
           published = {a["name"]: a for a in json.load(open("/tmp/published.json"))["assets"]}
+          feed = pathlib.Path("artifacts/native-macos/appcast.xml").read_bytes()
+          if published["appcast.xml"]["digest"] != "sha256:" + hashlib.sha256(feed).hexdigest():
+              raise SystemExit("Failed to verify signed appcast")
           for asset in json.load(open("/tmp/releases.json"))["assets"]:
               uploaded = published[asset["file"]]
               if (uploaded["state"] != "uploaded" or uploaded["size"] != asset["size"]
@@ -160,12 +170,10 @@ jobs:
           APP="$RUNNER_TEMP/probe/Moisten.app"
           codesign --verify --deep --strict "$APP"
           VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
-          SHA="$(shasum -a 256 "$ZIP" | cut -d ' ' -f 1)"
           for attempt in 1 2 3 4; do
             if OUTPUT="$("$APP/Contents/MacOS/MoistenNative" --check-update)"; then
               echo "$OUTPUT"
-              if grep -Fq "current=$VERSION latest=$VERSION needs_update=false" <<< "$OUTPUT" &&
-                 grep -Fq "sha256=$SHA" <<< "$OUTPUT"; then
+              if grep -Fq "current=$VERSION latest=$VERSION needs_update=false" <<< "$OUTPUT"; then
                 exit 0
               fi
             fi
