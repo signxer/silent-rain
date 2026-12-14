@@ -43,6 +43,11 @@ def probe(root, app, port, change_feed):
     for name in ("MacOS", "Frameworks"):
         subprocess.run(["ditto", app / "Contents" / name, contents / name], check=True)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    if info.get("CFBundleDevelopmentRegion") != "zh-Hans" or info.get("CFBundleLocalizations") != ["zh-Hans"]:
+        raise RuntimeError("The host must select Simplified Chinese for Sparkle")
+    strings = contents / "Frameworks/Sparkle.framework/Resources/zh_CN.lproj/Sparkle.strings"
+    if not strings.is_file():
+        raise RuntimeError("Missing Simplified Chinese Sparkle resources")
     version = info["CFBundleVersion"]
     info["SUFeedURL"] = f"http://127.0.0.1:{port}/appcast.xml"
     cmd = [contents / "MacOS/MoistenNative", "--check-update"]

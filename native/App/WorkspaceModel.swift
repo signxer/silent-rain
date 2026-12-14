@@ -126,6 +126,18 @@ struct AccountSettings {
     var configured: Bool { !username.isEmpty && (!autoLogin || hasPassword) }
     var needsLoginChoice: Bool { configured && autoLogin && !unlocked }
 
+    // The browser may return all the text in the account dropdown.
+    // A display name never supplies a saved username or a settings heading.
+    static func displayName(_ raw: String) -> String {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...32).contains(name.count),
+              name.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil,
+              name.range(of: #"^[\p{L}\p{M}\p{N} .·@_’'*-]+$"#, options: .regularExpression) != nil,
+              !["账号", "帐号", "账户", "登录", "退出", "个人中心", "切换用户", "我的课程", "设置"]
+                .contains(where: name.contains) else { return "" }
+        return name
+    }
+
     init() {}
 
     init(_ data: [String: Any]) {
@@ -471,9 +483,11 @@ final class WorkspaceModel: ObservableObject {
 
     func saveAccount(username: String, password: String, autoLogin: Bool) async throws {
         let advance = guiding(.account)
+        let previousUsername = account.username
         account = AccountSettings(try await engine.request("account.save", [
             "username": username, "password": autoLogin ? password : "", "auto_login": autoLogin,
         ], timeout: 180))
+        if account.username != previousUsername { identity = "" }
         if active && status != .stopping {
             restartAfterStop = true
             await stop()
@@ -595,7 +609,9 @@ final class WorkspaceModel: ObservableObject {
         case "engine.stage":
             phase = payload["phase"] as? String ?? ""
             switch phase {
-            case "browser", "login", "manual_login": taskStage = .login
+            case "browser", "login", "manual_login":
+                identity = ""
+                taskStage = .login
             case "syncing", "central", "online", "manual": taskStage = .collect
             case "final_sync": taskStage = .finish
             default: break
@@ -606,7 +622,7 @@ final class WorkspaceModel: ObservableObject {
             }
             message = nil
         case "engine.identity":
-            identity = payload["name"] as? String ?? ""
+            identity = AccountSettings.displayName(payload["name"] as? String ?? "")
         case "engine.download":
             message = payload["text"] as? String
         case "engine.goal":

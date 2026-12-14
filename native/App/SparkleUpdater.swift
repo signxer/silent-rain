@@ -66,7 +66,7 @@ final class SparkleUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             try service.start()
         } catch {
             failed = true
-            status = error.localizedDescription
+            status = "无法启动更新服务，请重新安装润物。"
             return
         }
         updater = service
@@ -185,7 +185,16 @@ final class SparkleUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
         failed = true
         failureCode = code
-        status = error.localizedDescription
+        // Preserve Sparkle’s detailed message in its own dialog. Underlying
+        // networking errors can otherwise appear in English in Settings.
+        switch code {
+        case Int(SUError.downloadError.rawValue):
+            status = "更新下载失败，请检查网络后重试。"
+        case Int(SUError.appcastParseError.rawValue):
+            status = "无法验证更新清单，请稍后重试。"
+        default:
+            status = "更新未完成，请重试或手动下载。"
+        }
     }
 
     // Exercise the same signed feed in the packaged binary without starting the engine.

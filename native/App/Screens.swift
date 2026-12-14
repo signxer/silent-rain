@@ -417,8 +417,7 @@ struct AccountView: View {
 
     var body: some View {
         SettingsScaffold(title: "账号与登录", detail: "设置登录方式并复用已保存的浏览器会话。") {
-            SectionSurface(title: model.identity.isEmpty ? "学习平台账号" : model.identity,
-                           icon: "person.crop.circle") {
+            SectionSurface(title: "学习平台账号", icon: "person.crop.circle") {
                 SettingLine(title: "统一认证账号") {
                     TextField("账号", text: $username)
                         .textFieldStyle(.roundedBorder)
@@ -434,6 +433,7 @@ struct AccountView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .frame(width: 220)
                 }
                 if autoLogin {
                     Divider()
