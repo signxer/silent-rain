@@ -4819,22 +4819,22 @@ class AutoLearner:
         - force=True 强制刷新（供定时刷新线程用）；
         - 并发调用合并为一次真实查询。
         """
-        now = time.time()
         cache = self._hours_cache
-        if not force and cache["value"] is not None and now - cache["ts"] < self._hours_ttl:
-            return cache["value"]
+        previous = cache["value"]
+        if not force and previous is not None and time.monotonic() - cache["ts"] < self._hours_ttl:
+            return previous
         if self._hours_lock is None:
             self._hours_lock = asyncio.Lock()
         async with self._hours_lock:
-            # A query completed while we waited, including concurrent forced checks.
-            if cache["value"] is not None and (cache["ts"] >= now or (
-                    not force and time.time() - cache["ts"] < self._hours_ttl)):
+            # Each successful fetch publishes a new dict. Equal clock ticks
+            # do not imply that another fetch finished while we waited.
+            if cache["value"] is not None and cache["value"] is not previous:
                 return cache["value"]
             value = await self._fetch_study_hours(page)
             if value.get("observed", True):
                 value = {**value, "updated": datetime.now().strftime("%H:%M:%S")}
                 cache["value"] = value
-                cache["ts"] = time.time()
+                cache["ts"] = time.monotonic()
             return value
 
     async def _fetch_study_hours(self, page=None) -> dict:

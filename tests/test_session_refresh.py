@@ -45,6 +45,14 @@ class SessionRefreshTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["central"], expected)
         self.assertEqual(page.reload.await_count, 2)
 
+    async def test_sequential_forced_checks_in_same_clock_tick(self):
+        self.learner._fetch_study_hours = AsyncMock(side_effect=[
+            {"central": 237.75}, {"central": 245.75}])
+        with patch("main.time.time", return_value=1000.0):
+            await self.learner._get_study_hours(force=True)
+            result = await self.learner._get_study_hours(force=True)
+        self.assertEqual(result["central"], 245.75)
+
     async def test_concurrent_refreshes_share_one_request(self):
         async def fetch(_):
             await asyncio.sleep(0.01)
