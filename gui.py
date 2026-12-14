@@ -2581,9 +2581,14 @@ class DashboardScreen(QWidget):
         import time as _time
         def hours(value):
             return f'<b>{value:g}</b> <span style="font-size:12px;font-weight:400">学时</span>'
-        self.lbl_central.setText(hours(data.get("central", 0)))
-        self.lbl_online.setText(hours(data.get("online", 0)))
-        self.lbl_updated.setText("内部计数 · 估算" if data.get("internal") else f"同步于 {data.get('updated', '--')}")
+        if "central" in data:
+            self.lbl_central.setText(hours(data["central"]))
+        if "online" in data:
+            self.lbl_online.setText(hours(data["online"]))
+        self.lbl_updated.setText("内部计数 · 估算" if data.get("internal") else
+                                 "上次记录" if data.get("cached") else f"同步于 {data.get('updated', '--')}")
+        if "central" not in data or "online" not in data:
+            return
 
         # 本次已学 + 学时趋势
         total = data.get("central", 0) + data.get("online", 0)

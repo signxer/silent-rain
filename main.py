@@ -610,6 +610,16 @@ def _safe_debug_error(error) -> str:
     except Exception:
         return type(error).__name__
 
+def _access_error_route(page) -> str:
+    """Recognize access pages, not course IDs or redirect targets in query strings."""
+    url = getattr(page, "url", "")
+    if not isinstance(url, str):
+        return ""
+    parts = urlsplit(url)
+    route = (parts.fragment.split("?", 1)[0] or parts.path).strip("/")
+    return route if route in ("401", "403", "login") else ""
+
+
 def _page_debug_state(page) -> str:
     """Return a small, credential-free snapshot for browser lifecycle diagnostics."""
     if page is None:
@@ -2764,6 +2774,9 @@ class AutoLearner:
                 if self._stop_event.is_set() or (cancel_event and cancel_event.is_set()):
                     # 用户停止或心跳超时触发重试，立即结束当前播放。
                     return False
+                if _access_error_route(page):
+                    debug(f"[工作线程 {worker_id+1}] 课程进入访问异常页，停止刷新播放器")
+                    return False
                 for sel in video_selectors:
                     try:
                         v = await page.query_selector(sel)
@@ -2773,6 +2786,8 @@ class AutoLearner:
                             break
                     except:
                         pass
+                if _access_error_route(page):
+                    return False
                 if video_found:
                     break
                 if refresh_attempt < max_load_refreshes:
@@ -4789,6 +4804,14 @@ class AutoLearner:
 
         return courses
 
+    @staticmethod
+    def _hours_update(data):
+        observed = data.get("observed", data.keys())
+        values = {k: data[k] for k in ("central", "online") if k in observed and k in data}
+        if not values:
+            raise ValueError("学习中心未返回学时，请检查登录状态")
+        return {**values, "updated": data.get("updated") or datetime.now().strftime("%H:%M:%S")}
+
     async def _get_study_hours(self, page=None, force=False) -> dict:
         """获取学时（O1 节流）：60 秒 TTL 缓存 + 并发单飞。
 
@@ -4803,12 +4826,15 @@ class AutoLearner:
         if self._hours_lock is None:
             self._hours_lock = asyncio.Lock()
         async with self._hours_lock:
-            # 二次检查：等待锁期间可能已被其他调用刷新
-            if not force and cache["value"] is not None and now - cache["ts"] < self._hours_ttl:
+            # A query completed while we waited, including concurrent forced checks.
+            if cache["value"] is not None and (cache["ts"] >= now or (
+                    not force and time.time() - cache["ts"] < self._hours_ttl)):
                 return cache["value"]
             value = await self._fetch_study_hours(page)
-            cache["value"] = value
-            cache["ts"] = time.time()
+            if value.get("observed", True):
+                value = {**value, "updated": datetime.now().strftime("%H:%M:%S")}
+                cache["value"] = value
+                cache["ts"] = time.time()
             return value
 
     async def _fetch_study_hours(self, page=None) -> dict:
@@ -4825,8 +4851,15 @@ class AutoLearner:
                 return {"central": 0, "online": 0, "total": 0, "observed": []}
         dom_result = None
         try:
-            await _page.goto("https://u.ccb.com/portal/#/studyCenter",
-                           wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+            center = "https://u.ccb.com/portal/#/studyCenter"
+            # A same-document hash navigation can leave the previous DOM intact.
+            if _page.url == center:
+                await _page.reload(wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+            else:
+                await _page.goto(center, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+            if _access_error_route(_page):
+                debug("学时刷新失败：学习中心需要重新登录或无权访问")
+                return {"central": 0, "online": 0, "total": 0, "observed": []}
             # 先等「今年已训」行标签出现，再等学时数值绑定完成，最后留一点稳定时间；
             # 比固定 sleep 8s 更快，也避免数据未到位时把学时解析成 0。
             try:
@@ -4850,11 +4883,6 @@ class AutoLearner:
                 debug(f"学习中心结构化解析失败: {_dex}")
         except Exception as _ex:
             debug(f"学习中心加载失败: {_ex}")
-            if _close_after:
-                try:
-                    await _page.close()
-                except:
-                    pass
             return {"central": 0, "online": 0, "total": 0, "observed": []}
         finally:
             if _close_after:
@@ -4863,7 +4891,7 @@ class AutoLearner:
                 except:
                     pass
 
-        debug(f"学习中心页面内容:\n{text[:600]}")
+        debug(f"学习中心取数：{'独立页' if _close_after else '复用页'}，正文长度={len(text)}")
 
         # 优先 DOM 结构化解析（按行/列归属，能区分单元格里的说明文字），
         # 缺失的列再用文本兜底解析补齐。
@@ -6121,8 +6149,7 @@ class AutoLearner:
                                    "status": "更新学时"})
                         debug(f"[线程{wid+1}] phase=study_hours_check_start course={ctitle!r}")
                         h = await self._get_study_hours(wp)
-                        _hours({"central": h.get("central", 0), "online": h.get("online", 0),
-                                "updated": datetime.now().strftime("%H:%M:%S")})
+                        _hours(self._hours_update(h))
                         cur = h.get(self.goal_type, 0)
                         _log(f"网络自学进度: {cur:.1f}/{self.study_goal} 学时", "blue")
                         debug(f"[线程{wid+1}] phase=study_hours_check_done current={cur:.1f}; target={self.study_goal:.1f}")
@@ -6885,6 +6912,8 @@ class AutoLearner:
                     update_status(w_id, status="查找按钮")
                     found_btn = False
                     for kw in ["我要学习", "开始学习", "进入课程", "继续学习", "学习课程", "进入课程学习"]:
+                        if _access_error_route(course_page):
+                            break
                         try:
                             await course_page.wait_for_selector(f"text={kw}", timeout=8000)
                             sb = course_page.locator(f"text={kw}").first
@@ -6905,15 +6934,26 @@ class AutoLearner:
                         course_type=course.get('type', ''), cancel_event=cancel_event)
                     if not play_ok:
                         debug(f"[工作线程 {w_id+1}] 视频未完成: {title}")
+                        access_error = _access_error_route(course_page)
                         try:
                             await course_page.close()
                         except:
                             pass
-                        if cancel_event.is_set():
+                        if cancel_event.is_set() or self._stop_event.is_set():
                             continue
-                        if retry_task(ws_id, cidx, course, ws_title, retry, w_id):
+                        if access_error:
+                            # A reload stays on the same error route. Re-enter once from the
+                            # workshop through the usual course link, never count a rejection.
+                            if retry == 0 and access_error == "401":
+                                report("课程进入 401 页面，将从专题班重新打开一次。", "yellow")
+                                if retry_task(ws_id, cidx, course, ws_title, retry, w_id):
+                                    continue
+                            report(f"课程访问受限（{access_error}），请确认登录状态和课程权限。", "yellow")
+                            update_status(w_id, status="访问受限")
+                        elif retry_task(ws_id, cidx, course, ws_title, retry, w_id):
                             continue
-                        update_status(w_id, status="播放失败")
+                        else:
+                            update_status(w_id, status="播放失败")
                         async with lock_stat:
                             failed[0] += 1
                             report_items()
@@ -6964,11 +7004,10 @@ class AutoLearner:
                     elif self.study_goal > 0:
                         try:
                             _h = await self._get_study_hours(page)
-                            study_hours_info.update({
-                                "central": _h.get("central", 0),
-                                "online": _h.get("online", 0),
-                                "updated": datetime.now().strftime("%H:%M:%S")
-                            })
+                            info = self._hours_update(_h)
+                            if hours_callback and info["updated"] != study_hours_info["updated"]:
+                                hours_callback(info)
+                            study_hours_info.update(info)
                             _cur = _h.get(self.goal_type, 0)
                             if _cur >= self.study_goal:
                                 update_status(w_id, status="目标达成!")
@@ -7022,28 +7061,23 @@ class AutoLearner:
 
         # 用 Live 表格实时刷新
         from rich.live import Live
-        # 创建独立页面用于定时查询学时（不与worker冲突）
-        try:
-            hours_page = await self.context.new_page() if self.course_counter is None else None
-        except:
-            hours_page = None
+        # Use a fresh document in the existing signed-in context for each
+        # scheduled check. _fetch_study_hours closes it even on cancellation.
+        async def refresh_platform_hours():
+            data = await asyncio.wait_for(self._get_study_hours(force=True), timeout=30)
+            info = self._hours_update(data)
+            study_hours_info.update(info)
+            if hours_callback:
+                hours_callback(info)
+            if log_callback:
+                log_callback(f"平台学时：集中 {info.get('central', '未读取')} 网络 {info.get('online', '未读取')}", "blue")
+            return data
 
-        # 启动前先查询一次学时（force：预热缓存）
-        if hours_page:
+        if self.course_counter is None:
             try:
-                _h = await self._get_study_hours(hours_page, force=True)
-                _info = {
-                    "central": _h.get("central", 0),
-                    "online": _h.get("online", 0),
-                    "updated": datetime.now().strftime("%H:%M:%S"),
-                }
-                study_hours_info.update(_info)
-                if hours_callback:
-                    hours_callback(_info)
-                if log_callback:
-                    log_callback(f"学时更新: 集中{_info['central']:.1f} 网络{_info['online']:.1f}", "blue")
-            except:
-                pass
+                await refresh_platform_hours()
+            except Exception as exc:
+                report(f"学时刷新失败，保留上次读数：{exc}", "yellow")
 
         # 启动所有 worker
         tasks = []
@@ -7065,21 +7099,10 @@ class AutoLearner:
                 now = time.time()
 
                 # 定时采集总体学习进度（两种模式统一处理；force 刷新共享缓存）
-                if now - last_hours_check >= HOURS_CHECK_INTERVAL and hours_page:
+                if now - last_hours_check >= HOURS_CHECK_INTERVAL and self.course_counter is None:
                     last_hours_check = now
                     try:
-                        _h = await asyncio.wait_for(
-                            self._get_study_hours(hours_page, force=True), timeout=30)
-                        _info = {
-                            "central": _h.get("central", 0),
-                            "online": _h.get("online", 0),
-                            "updated": datetime.now().strftime("%H:%M:%S"),
-                        }
-                        study_hours_info.update(_info)
-                        if hours_callback:
-                            hours_callback(_info)
-                        if log_callback:
-                            log_callback(f"学时更新: 集中{_info['central']:.1f} 网络{_info['online']:.1f}", "blue")
+                        _h = await refresh_platform_hours()
                         # 定时检查目标学时（避免因平台统计延迟导致多学）
                         if self.study_goal > 0:
                             _cur = _h.get(self.goal_type, 0)
@@ -7185,13 +7208,6 @@ class AutoLearner:
 
         # 记录完成统计（供 GUI 显示真实成功/失败数）
         self.last_stats = (completed_count[0], failed[0])
-        # 关闭定时查询学时的专用页面，避免每次调用泄漏一个页面
-        if hours_page:
-            try:
-                await hours_page.close()
-            except:
-                pass
-
         if self._stop_event.is_set():
             # 用户变更配置主动停止，不算"完成"
             if log_callback:
@@ -8214,8 +8230,7 @@ class AutoLearner:
                 if self.study_goal > 0:
                     try:
                         h = await self._get_study_hours(wp)
-                        _hours({"central": h.get("central", 0), "online": h.get("online", 0),
-                                "updated": datetime.now().strftime("%H:%M:%S")})
+                        _hours(self._hours_update(h))
                         if h.get(self.goal_type, 0) >= self.study_goal:
                             _log("✓ 学习目标已达成!", "bold green")
                             raise GoalReached()

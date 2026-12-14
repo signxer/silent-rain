@@ -156,7 +156,8 @@ _STUDY_HOURS_DOM_JS_TEMPLATE = r"""
     info.debug.headers = {central: Math.round(centralHeader.x), online: Math.round(onlineHeader.x)};
     // 5) 按列归属；同列优先「带学时单位」、其次离本行中线最近、再其次面积最小
     const pickColumn = (header, other) => {
-      const pool = values.filter((v) => Math.abs(v.x - header.x) <= Math.abs(v.x - other.x));
+      // 两列折叠到同一位置或数值恰好居中时交给文本解析，避免两列共用同一格。
+      const pool = values.filter((v) => Math.abs(v.x - header.x) < Math.abs(v.x - other.x));
       if (!pool.length) return null;
       pool.sort((a, b) => (b.unit - a.unit)
           || (Math.abs(a.y - rowLabel.y) - Math.abs(b.y - rowLabel.y))

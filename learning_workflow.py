@@ -92,8 +92,10 @@ async def sync_hours(learner, cache, save, hours, log, *, force=False):
     required = {phase: amount(data.get(f"required_{phase}")) for phase, _ in PHASES}
     cached_hours = {
         phase: amount(cache[f"_last_{phase}_hours"]) for phase, _ in PHASES
-        if phase not in current and f"_last_{phase}_hours" in cache
+        if not force and phase not in current and f"_last_{phase}_hours" in cache
     }
+    if force and not current:
+        raise RuntimeError("未读取到平台最新学时，已保留原有读数")
     cached = bool(cached_hours)
     if cached:
         log("使用上次记录的学时", "yellow")
@@ -113,8 +115,6 @@ async def sync_hours(learner, cache, save, hours, log, *, force=False):
         save(patch)
     except OSError as exc:
         log(f"无法保存学时记录：{exc}", "yellow")
-    if force and not (current or cached_hours):
-        raise RuntimeError("未能从学习中心读取学时")
     return {**cached_hours, **current}, required
 
 
@@ -222,6 +222,14 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
         elif not stop.is_set():
             log(f"{name}阶段未完成", "yellow")
             incomplete = True
+    # A short run may finish before the first periodic check. Do not replace
+    # internal completion estimates with a lagging platform total.
+    if not stop.is_set() and config.get("goal_stop_mode") != "internal":
+        event("stage", {"phase": "final_sync"})
+        try:
+            await asyncio.wait_for(sync_hours(learner, config, save, hours, log, force=True), 25)
+        except Exception as exc:
+            log(f"未能同步任务结束时的学时：{exc}", "yellow")
     learner.last_stats = (success, failed)
     return result("incomplete" if incomplete else "completed")
 
