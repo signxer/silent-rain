@@ -146,8 +146,8 @@ async def run_learning(learner, config, *, stop, ask, event, progress, hours, lo
                 blocked_items = True
             progress(payload)
 
-        await learner.learn_from_urls(urls, workers, manual_progress, hours, log)
-        incomplete = (blocked_items or "未识别到" in manual_status or "没有可学习" in manual_status
+        collected = await learner.learn_from_urls(urls, workers, manual_progress, hours, log)
+        incomplete = (collected is False or blocked_items or "未识别到" in manual_status or "没有可学习" in manual_status
                       or "未开启" in manual_status or "未配置" in manual_status)
         return result("incomplete" if incomplete else "completed")
 

@@ -267,7 +267,6 @@ class ManualPipelineTests(unittest.TestCase):
     def test_starts_with_first_workshop_and_keeps_collecting(self):
         """拿到第一个专题班的课就开跑，剩下的边学边补（不要等池子备满）。"""
         self.assertIn("producer=collect_rest", self.source)
-        self.assertIn("total_ref=total_counter", self.source)
         self.assertLess(self.source.index("while pending and not all_tasks"),
                         self.source.index("await self.parallel_learn_courses("))
 
@@ -293,7 +292,11 @@ class ManualPipelineTests(unittest.TestCase):
         self.assertIn("_enroll_workshop_if_needed", body)
 
     def test_total_grows_as_more_workshops_are_collected(self):
-        self.assertIn("total_counter[0] += len(tasks)", self.source)
+        import inspect
+        workers = inspect.getsource(AutoLearner.parallel_learn_courses)
+        self.assertIn("register_queued_task(item)", workers)
+        self.assertIn("total_ref[0] += 1", workers)
+        self.assertNotIn("total_counter", self.source, "后台采集不能重复累加队列已登记的任务")
 
     def test_workers_wait_for_the_background_producer(self):
         """后台采集还在跑时 worker 不能退出，否则剩下的专题班不会被学。"""

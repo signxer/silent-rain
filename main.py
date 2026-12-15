@@ -1366,6 +1366,12 @@ class AutoLearner:
             "headless": self.headless,
             "args": ["--autoplay-policy=no-user-gesture-required"],
         }
+        if sys.platform == "darwin":
+            # GlobalMediaControls 只管浏览器内的控件。让课程实例不接管
+            # 系统媒体键和“正在播放”，同时保留网页播放器本身的功能。
+            chromium_opts["ignore_default_args"] = [_PLAYWRIGHT_DISABLED_FEATURES]
+            chromium_opts["args"].append(
+                _PLAYWRIGHT_DISABLED_FEATURES + ",HardwareMediaKeyHandling")
         launch_opts = chromium_opts.copy()
         use_system_chrome = False
 
@@ -1413,10 +1419,9 @@ class AutoLearner:
             # 系统 Chrome 启动时会硬链接自身来保留更新前的签名副本，
             # macOS 会将该操作归到润物并弹出“已阻止修改 App”。
             # 仅对本次自动化实例关闭副本，不改用户 Chrome 或系统权限。
-            launch_opts["ignore_default_args"] = [_PLAYWRIGHT_DISABLED_FEATURES]
             launch_opts["args"] = [
-                *chromium_opts["args"],
-                _PLAYWRIGHT_DISABLED_FEATURES + ",MacAppCodeSignClone",
+                arg + ",MacAppCodeSignClone" if arg.startswith("--disable-features=") else arg
+                for arg in chromium_opts["args"]
             ]
 
         try:
@@ -4577,7 +4582,7 @@ class AutoLearner:
 
     _api_lock = None
 
-    async def _get_courses_by_api(self, page: Page, ws_id: str, log_callback=None) -> list:
+    async def _get_courses_by_api(self, page: Page, ws_id: str, log_callback=None) -> Optional[Dict]:
         """通过专题班详情API直接获取课程列表（429自动重试）"""
         _log = log_callback or (lambda msg, style="": console.print(msg, style=style))
         if not self._api_lock:
@@ -4650,7 +4655,9 @@ class AutoLearner:
                     _log(f"  API失败: {err_msg} ({body[:80]})", "red")
                 else:
                     _log(f"  API失败: {err_msg}", "red")
-                # 400是客户端错误，重试无意义，直接返回
+                # 报名权限尚未同步时也可能返回 400，交给采集方限次重试。
+                if err_msg == "HTTP 400":
+                    return result
                 if 'HTTP 4' in err_msg:
                     return None
             if not isinstance(result, dict):
@@ -6253,7 +6260,7 @@ class AutoLearner:
         # 每个collector用独立页面，避免并发干扰
         COLLECT_CONCURRENCY = 10
         collect_pages = []
-        for _ in range(COLLECT_CONCURRENCY):
+        for _ in range(min(COLLECT_CONCURRENCY, len(to_process))):
             try:
                 collect_pages.append(await self.context.new_page())
             except:
@@ -6288,14 +6295,15 @@ class AutoLearner:
 
         await asyncio.gather(*(init_collect_page(cp) for cp in collect_pages))
 
-        # 页面创建可能部分失败；并发上限必须跟实际页面数一致，
-        # 否则多个 collector 会同时操作同一个 SPA 页面。
-        sem = asyncio.Semaphore(len(collect_pages))
+        # 绑定到具体标签页，避免快任务释放并发名额后抢占仍在报名的慢页面。
+        page_locks = {cp: asyncio.Lock() for cp in collect_pages}
 
         async def collect_one(idx: int, ws: dict, cp: Page):
-            """单个专题班：每个专题班用新页面，避免SPA状态累积"""
+            """采集一个专题班，采集期间独占分配到的标签页。"""
             ws_title = ws['title'][:50]
-            async with sem:
+            async with page_locks[cp]:
+                if self._stop_event.is_set():
+                    return None
                 _log(f"[采集 {idx+1}/{len(to_process)}] {ws_title}", "blue")
 
                 # 从 detail_link 提取 workshop ID
@@ -6333,29 +6341,7 @@ class AutoLearner:
                     return None
 
                 # 先检查是否需要报名（必须先报名才能看到课程，否则API会400）
-                need_enroll = False
-                for kw in ["立即报名", "加入学习", "免费报名"]:
-                    try:
-                        btn = cp.locator(f"text={kw}").first
-                        if await btn.count() > 0 and await btn.is_visible():
-                            _log(f"  需要报名，点击「{kw}」", "blue")
-                            old_url = cp.url
-                            await btn.click()
-                            for _ in range(10):
-                                await cp.wait_for_timeout(PAGE_REFRESH_WAIT)
-                                if cp.url != old_url:
-                                    break
-                                try:
-                                    if not await cp.locator(f"text={kw}").first.is_visible(timeout=1000):
-                                        break
-                                except:
-                                    break
-                            await cp.wait_for_load_state("networkidle", timeout=PAGE_LOAD_TIMEOUT)
-                            await cp.wait_for_timeout(PAGE_SETTLE_WAIT)
-                            need_enroll = True
-                            break
-                    except:
-                        pass
+                need_enroll = await self._enroll_workshop_if_needed(cp, ws_url, _log)
 
                 # 报名后重新导航到详情页，等服务器处理
                 if need_enroll:
@@ -6392,21 +6378,34 @@ class AutoLearner:
                         else:
                             break
 
-                # 获取课程列表：API重试（最多5次，递增等待，400不重试）
+                # 报名写入和课程权限可能不同步，重进详情后再读该班。
                 courses = []
                 API_MAX_RETRIES = 5
-                api_gave_up = False
                 for api_attempt in range(API_MAX_RETRIES):
                     if api_attempt > 0:
                         wait_sec = api_attempt * 3
-                        _log(f"  API重试({api_attempt}/{API_MAX_RETRIES})，等{wait_sec}秒...", "yellow")
-                        await asyncio.sleep(wait_sec)
+                        _log(f"  {ws_title} 重新采集（第{api_attempt}次），等{wait_sec}秒...", "yellow")
+                        for _ in range(wait_sec):
+                            if self._stop_event.is_set():
+                                return None
+                            await cp.wait_for_timeout(1000)
+                        if self._stop_event.is_set():
+                            return None
+                        if not need_enroll:
+                            need_enroll = await self._enroll_workshop_if_needed(cp, ws_url, _log)
+                        if need_enroll:
+                            try:
+                                await cp.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT)
+                            except Exception as exc:
+                                debug(f"报名后刷新失败: {type(exc).__name__}")
+                    if self._stop_event.is_set():
+                        return None
                     try:
                         api_result = await self._get_courses_by_api(cp, ws_id, log_callback=_log)
-                        # api_result为None表示400等不可恢复错误，不重试
                         if api_result is None:
-                            api_gave_up = True
                             break
+                        if isinstance(api_result, dict) and api_result.get("error") == "HTTP 400":
+                            continue
                         if api_result and isinstance(api_result, dict):
                             data = api_result.get("contentList", [])
                             if not data:
@@ -6475,7 +6474,7 @@ class AutoLearner:
                         "courses": courses
                     }
                 else:
-                    _log(f"  ✗ 未获取到课程", "yellow")
+                    _log(f"  ✗ {ws_title} 未获取到课程，未标记完成", "yellow")
                     return None
 
         # 并行执行所有采集任务
@@ -8403,13 +8402,25 @@ class AutoLearner:
         # 后台 producer 协程**并行**报名+采集（不是等 worker 空闲才去采）。
         ws_locks = {}
         pending = list(workshop_ids)
+        enrolled = set()
+        attempts = {}
+        uncollected = set()
+        max_attempts = 3
         collect_page = await self._new_collection_page(page)
-        total_counter = [0]
 
         async def collect_one(ws_id: str) -> List:
             """采集一个专题班，返回待学任务 [(ws_id, idx, course, title), ...]。"""
             ws_url = f"https://u.ccb.com/workshop/#/myworkshop/detail?id={ws_id}"
-            _log(f"正在采集: {ws_id[:16]}...", "blue")
+            attempt = attempts.get(ws_id, 0) + 1
+            attempts[ws_id] = attempt
+            if attempt > 1:
+                for _ in range(3 * (attempt - 1)):
+                    if self._stop_event.is_set():
+                        return []
+                    await collect_page.wait_for_timeout(1000)
+            if self._stop_event.is_set():
+                return []
+            _log(f"正在采集: {ws_id[:16]}...（第{attempt}次）", "blue")
 
             # 导航（先回列表页重置SPA，再导航到目标）
             list_url = "https://u.ccb.com/workshop/#/index?collegeId=&departmentId=&orderby=praise"
@@ -8436,34 +8447,49 @@ class AutoLearner:
 
             # 专题班必须先报名，课程列表才会出现；报名后详情地址会变，
             # 所以要重新进一次详情页等服务器处理（与自动模式同一套做法）。
-            if await self._enroll_workshop_if_needed(collect_page, ws_url, _log):
+            if self._stop_event.is_set():
+                return []
+            if ws_id not in enrolled and await self._enroll_workshop_if_needed(collect_page, ws_url, _log):
+                enrolled.add(ws_id)
                 try:
                     await collect_page.goto(ws_url, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT)
                     await collect_page.wait_for_timeout(5000)
                 except Exception as exc:
                     debug(f"报名后重新进入详情页失败: {type(exc).__name__}")
 
-            # 点击课程标签
-            for tab_text in ["课程", "课程列表", "课程目录"]:
-                try:
-                    tab = collect_page.locator(f"text={tab_text}").first
-                    if await tab.count() > 0 and await tab.is_visible():
-                        await tab.click()
-                        await collect_page.wait_for_timeout(PAGE_SETTLE_WAIT)
+            try:
+                # 点击课程标签
+                for tab_text in ["课程", "课程列表", "课程目录"]:
+                    try:
+                        tab = collect_page.locator(f"text={tab_text}").first
+                        if await tab.count() > 0 and await tab.is_visible():
+                            await tab.click()
+                            await collect_page.wait_for_timeout(PAGE_SETTLE_WAIT)
+                            break
+                    except Exception:
+                        pass
+
+                # 等待数据加载
+                for _ in range(4):
+                    rows = await collect_page.locator("tr.text-center").count()
+                    if rows > 0:
                         break
-                except Exception:
-                    pass
+                    await collect_page.wait_for_timeout(PAGE_SETTLE_WAIT)
 
-            # 等待数据加载
-            for _ in range(4):
-                rows = await collect_page.locator("tr.text-center").count()
-                if rows > 0:
-                    break
-                await collect_page.wait_for_timeout(PAGE_SETTLE_WAIT)
-
-            courses = await self.get_courses_from_workshop(collect_page)
+                courses = await self.get_courses_from_workshop(collect_page)
+            except Exception as exc:
+                debug(f"专题班课程读取失败: {type(exc).__name__}")
+                courses = []
             if not courses:
-                _log(f"  ✗ 未获取到课程", "yellow")
+                if self._stop_event.is_set():
+                    return []
+                # 与首次采集共用队列，即使首批全空也会继续，先让其他班报名。
+                if attempt < max_attempts:
+                    pending.append(ws_id)
+                    _log(f"  {ws_id[:16]} 课表暂未就绪，已排队重新采集", "yellow")
+                else:
+                    uncollected.add(ws_id)
+                    _log(f"  ✗ {ws_id[:16]} 已采集 {attempt} 次仍无课表，请检查报名状态", "red")
                 return []
 
             to_learn = [(i, c) for i, c in enumerate(courses)
@@ -8485,10 +8511,18 @@ class AutoLearner:
             all_tasks = []
             while pending and not all_tasks and not self._stop_event.is_set():
                 all_tasks = await collect_one(pending.pop(0))
+            # 专用标签页创建失败时先采完再启动 worker，避免双方导航同一页。
+            if collect_page is page:
+                while pending and not self._stop_event.is_set():
+                    all_tasks.extend(await collect_one(pending.pop(0)))
+            if self._stop_event.is_set():
+                return
             if not all_tasks:
+                if uncollected:
+                    _progress(_manual_progress_payload(0, 0, f"{len(uncollected)} 个专题班未采集成功"))
+                    return False
                 _log("没有需要学习的课程", "yellow")
                 return
-            total_counter[0] = len(all_tasks)
 
             async def collect_rest(queue) -> None:
                 """后台持续把专题班报名+采集进课程池——与学习**并行**。
@@ -8499,14 +8533,9 @@ class AutoLearner:
                 """
                 while pending and not self._stop_event.is_set():
                     tasks = await collect_one(pending.pop(0))
+                    # _TrackedQueue 会同步登记新增课程和总数。
                     for task in tasks:
-                        try:
-                            queue.put_nowait((*task, 0))
-                        except Exception as exc:
-                            debug(f"后台采集入队失败: {type(exc).__name__}: "
-                                  f"{_safe_debug_error(exc)}")
-                            break
-                    total_counter[0] += len(tasks)
+                        queue.put_nowait((*task, 0))
                     if tasks:
                         debug(f"边学边采集: 新增 {len(tasks)} 门课程，"
                               f"池中 {queue.qsize()} 门，剩余 {len(pending)} 个专题班")
@@ -8522,11 +8551,14 @@ class AutoLearner:
             earlier_success, earlier_failed = self.last_stats
             await self.parallel_learn_courses(
                 all_tasks, ws_locks, None, _progress, _hours, _log,
-                report_item_progress=True, total_ref=total_counter,
+                report_item_progress=True,
                 producer=collect_rest, manual_acc=manual,
             )
             success, failed = self.last_stats
             self.last_stats = (earlier_success + success, earlier_failed + failed)
+            if not self._stop_event.is_set() and (uncollected or pending):
+                _log(f"仍有 {len(uncollected) + len(pending)} 个专题班未采集成功", "yellow")
+                return False
         finally:
             await self._close_collection_page(page, collect_page)
 

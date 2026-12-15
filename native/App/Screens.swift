@@ -402,6 +402,58 @@ struct LoginChoiceView: View {
     }
 }
 
+private struct PasswordEntry: View {
+    let prompt: String
+    @Binding var password: String
+    @State private var revealed = false
+    @FocusState private var editing: Bool
+    @Environment(\.controlActiveState) private var windowState
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Group {
+                if revealed {
+                    TextField(prompt, text: $password)
+                        .autocorrectionDisabled()
+                        .privacySensitive()
+                } else {
+                    SecureField(prompt, text: $password)
+                }
+            }
+            .textFieldStyle(.plain)
+            .focused($editing)
+            .accessibilityLabel("密码")
+            .frame(minWidth: 0, maxWidth: .infinity)
+
+            Button {
+                revealed.toggle()
+                editing = true
+            } label: {
+                Image(systemName: revealed ? "eye.slash" : "eye")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(password.isEmpty)
+            .help(revealed ? "隐藏密码" : "显示本次输入的密码")
+            .accessibilityLabel(revealed ? "隐藏密码" : "显示本次输入的密码")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 3)
+        .frame(width: 220)
+        .background(Color(nsColor: .textBackgroundColor), in: .rect(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(editing ? Color.accentColor : Color(nsColor: .separatorColor),
+                              lineWidth: editing ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+        .onChange(of: password.isEmpty) { if password.isEmpty { revealed = false } }
+        .onChange(of: windowState) { if windowState != .key { revealed = false } }
+    }
+}
+
 struct AccountView: View {
     @EnvironmentObject private var model: WorkspaceModel
     @State private var username: String
@@ -438,9 +490,7 @@ struct AccountView: View {
                 if autoLogin {
                     Divider()
                     SettingLine(title: "密码", detail: keptPassword ? "已保存密码。输入新密码可更换。" : "") {
-                        SecureField(keptPassword ? "已保存" : "输入密码", text: $password)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
+                        PasswordEntry(prompt: keptPassword ? "已保存" : "输入密码", password: $password)
                     }
                     Label(password.isEmpty && keptPassword
                           ? "启动时不会读取密码。开始学习或同步学时时，可选择使用已存密码或手动登录。"

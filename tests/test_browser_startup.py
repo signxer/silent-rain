@@ -93,7 +93,9 @@ class BrowserLaunchTests(unittest.IsolatedAsyncioTestCase):
             flag, = [a for a in opts["args"] if a.startswith("--disable-features=")]
             self.assertIn("MacAppCodeSignClone", flag.split(","))
             self.assertIn("MediaRouter", flag.split(","))
-            self.assertEqual(opts["ignore_default_args"], [flag.removesuffix(",MacAppCodeSignClone")])
+            self.assertIn("HardwareMediaKeyHandling", flag.split(","))
+            self.assertEqual(opts["ignore_default_args"], [
+                flag.removesuffix(",HardwareMediaKeyHandling,MacAppCodeSignClone")])
 
     async def test_custom_chrome_and_clean_fallback(self):
         chrome, fallback = await self.launch("darwin", path=__file__, fail=True)
@@ -102,7 +104,13 @@ class BrowserLaunchTests(unittest.IsolatedAsyncioTestCase):
         probe, builtin = await self.launch("darwin", browser="chromium")
         self.assertEqual(probe, {"headless": True})
         self.assertEqual(fallback, builtin)
-        self.assertEqual(builtin, {"headless": True, "args": ["--autoplay-policy=no-user-gesture-required"]})
+        self.assertIn("HardwareMediaKeyHandling", " ".join(chrome["args"]))
+        self.assertTrue(builtin["headless"])
+        self.assertIn("--autoplay-policy=no-user-gesture-required", builtin["args"])
+        flag, = [arg for arg in builtin["args"] if arg.startswith("--disable-features=")]
+        self.assertIn("HardwareMediaKeyHandling", flag.split(","))
+        self.assertNotIn("MacAppCodeSignClone", flag)
+        self.assertEqual(builtin["ignore_default_args"], [flag.removesuffix(",HardwareMediaKeyHandling")])
 
     async def test_non_mac_chrome_keeps_default_features(self):
         for platform in ("win32", "linux"):
