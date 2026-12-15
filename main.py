@@ -6478,7 +6478,7 @@ class AutoLearner:
                     return None
 
         # 并行执行所有采集任务
-        console.print(f"\n开始并行采集 {len(to_process)} 个专题班...", style="bold blue")
+        _log(f"开始并行采集 {len(to_process)} 个专题班...", "bold blue")
         results = await asyncio.gather(
             *(collect_one(i, ws, collect_pages[i % len(collect_pages)])
               for i, ws in enumerate(to_process)),
