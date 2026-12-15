@@ -186,13 +186,15 @@ PYTHONPYCACHEPREFIX=/tmp/moisten-pycache python3 -m py_compile gui.py ui_theme.p
 git diff --check
 ```
 
-本地构建示例：
+Windows 本地构建示例（Git Bash）：
 
 ```bash
-pyinstaller -F -w \
+pyinstaller -D -w \
   --icon=icon.ico \
-  --add-data="icon.png:." \
-  --add-data="VERSION:." \
+  --add-data="icon.ico;." \
+  --add-data="icon.png;." \
+  --add-data="icon-dark.png;." \
+  --add-data="VERSION;." \
   --name=Moisten gui.py
 ```
 

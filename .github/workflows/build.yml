@@ -58,7 +58,7 @@ jobs:
       - name: Build GUI EXE
         shell: bash
         # 注意：保持单行命令，多行 \ 续行在 Windows Git Bash 下会解析失败
-        run: pyinstaller -D -w --icon=icon.ico --add-data="icon-dark.png;." --add-data="icon.png;." --add-data="VERSION;." --name=Moisten gui.py
+        run: pyinstaller -D -w --icon=icon.ico --add-data="icon.ico;." --add-data="icon-dark.png;." --add-data="icon.png;." --add-data="VERSION;." --name=Moisten gui.py
 
       - name: Package Windows directory and test extracted executable twice
         timeout-minutes: 6
@@ -71,9 +71,12 @@ jobs:
           python -m zipfile -e $zip "$env:RUNNER_TEMP/portable"
           $root = "$env:RUNNER_TEMP/portable/Moisten"
           if (!(Test-Path "$root/_internal/icon-dark.png")) { throw "Missing runtime assets" }
+          if (!(Test-Path "$root/_internal/icon.ico")) { throw "Missing taskbar icon" }
           python -c "import hashlib,sys,pathlib,windows_update as w; z=pathlib.Path(sys.argv[1]); w.stage_update(z,sys.argv[2],pathlib.Path('VERSION').read_text().strip(),hashlib.sha256(z.read_bytes()).hexdigest())" $zip "$root/Moisten.exe"
           if ($LASTEXITCODE -ne 0) { throw "ZIP update check failed" }
           1..2 | ForEach-Object {
+            # Exercise the native HWND and WM_GETICON on the second launch.
+            if ($_ -eq 2) { $env:QT_QPA_PLATFORM = "windows" }
             $app = Start-Process -FilePath "$root/Moisten.exe" -ArgumentList '--check-ui' -Wait -PassThru
             if ($app.ExitCode -ne 0) { throw "Dashboard check failed ($($app.ExitCode))" }
           }

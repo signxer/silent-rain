@@ -3515,7 +3515,7 @@ class MainWindow(_BaseWindow):
         # 否则 Qt 会用大尺寸 PNG 覆盖 Dock 图标，出现"一大一小"两个图标。
         app_icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
         if platform.system() != "Darwin":
-            self.setWindowIcon(app_icon)
+            self.setWindowIcon(QApplication.windowIcon() if sys.platform == "win32" else app_icon)
 
         # 创建启动画面
         from qfluentwidgets import SplashScreen
@@ -4072,6 +4072,36 @@ def _get_resource_path(filename):
     return candidates[0] if candidates else filename
 
 
+def _set_windows_app_id():
+    """在创建任何 Qt 窗口前声明稳定的任务栏身份，跨版本、安装目录保持一致。"""
+    import ctypes
+    try:
+        set_id = ctypes.OleDLL("shell32").SetCurrentProcessExplicitAppUserModelID
+        set_id.argtypes = [ctypes.c_wchar_p]
+        set_id("Signxer.Moisten.Desktop")
+    except (AttributeError, OSError) as exc:
+        debug(f"无法设置 Windows 任务栏标识: {exc}")
+
+
+def _windows_taskbar_icon():
+    # EXE 的资源图标与运行中的窗口图标分别加载。保留 ICO 的原始尺寸。
+    icon = QIcon(_get_resource_path("icon.ico"))
+    if not icon.pixmap(32, 32).isNull():
+        return icon
+    return QIcon(_get_resource_path("icon.png"))
+
+
+def _check_windows_icons(window):
+    import ctypes
+    from ctypes import wintypes
+    send = ctypes.WinDLL("user32").SendMessageW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    send.restype = ctypes.c_ssize_t
+    for kind in (0, 1):  # WM_GETICON: ICON_SMALL, ICON_BIG
+        if not send(int(window.winId()), 0x007F, kind, 0):
+            raise RuntimeError(f"Windows 主窗口缺少图标 (kind={kind})")
+
+
 def main():
     # 打包为 windowed 模式（-w）时没有控制台，启动期致命错误必须弹窗可见
     try:
@@ -4096,6 +4126,8 @@ def _main():
     import platform, multiprocessing
     multiprocessing.freeze_support()
     init_debug_log(CURRENT_VERSION)
+    if sys.platform == "win32":
+        _set_windows_app_id()
     # 抑制 Qt 字体警告
     os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.fonts=false")
     # macOS 高DPI支持
@@ -4148,7 +4180,9 @@ def _main():
     # macOS 上**不要**用 PNG 覆盖：Dock 图标由 .app 的 Contents/Resources/icon.icns
     # 提供，程序再 setWindowIcon(png) 会让 Qt 用大尺寸 PNG 覆盖它，
     # 表现为 Dock 里出现"一大一小"两个图标（大的是 PNG，正常的是 icns）。
-    if platform.system() != "Darwin":
+    if sys.platform == "win32":
+        app.setWindowIcon(_windows_taskbar_icon())
+    elif platform.system() != "Darwin":
         icon_path = _get_resource_path("icon.png")
         if os.path.exists(icon_path):
             app.setWindowIcon(QIcon(icon_path))
@@ -4175,6 +4209,8 @@ def _main():
         panel = window.screen_dashboard
         QTest.qWait(350)
         app.removeEventFilter(watcher)
+        if app.platformName() == "windows":
+            _check_windows_icons(window)
         if unexpected:
             raise RuntimeError(f"启动时意外显示独立窗口 {unexpected}")
         nav = window.navigationInterface.panel

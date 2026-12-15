@@ -170,10 +170,23 @@ class MacOSIconConflictTests(unittest.TestCase):
 
 
 class OnedirPackagingTests(unittest.TestCase):
+    def test_taskbar_icon_has_small_and_large_images_and_png_fallback(self):
+        from unittest.mock import patch
+        app = gui.QApplication.instance() or gui.QApplication([])
+        icon = gui._windows_taskbar_icon()
+        sizes = {size.width() for size in icon.availableSizes()}
+        self.assertTrue({16, 32, 48, 256}.issubset(sizes), sizes)
+        for size in sizes:
+            self.assertFalse(icon.pixmap(size, size).isNull())
+        png = gui._get_resource_path("icon.png")
+        with patch.object(gui, "_get_resource_path", side_effect=["missing.ico", png]):
+            self.assertFalse(gui._windows_taskbar_icon().pixmap(32, 32).isNull())
+
     def test_windows_directory_has_runtime_and_both_icons(self):
         from pathlib import Path
         text = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
         self.assertIn("pyinstaller -D -w --icon=icon.ico", text)
+        self.assertIn('--add-data="icon.ico;."', text)
         self.assertIn('icon-dark.png;.', text)
         self.assertIn('icon.png;.', text)
         self.assertIn('Windows.zip', text)
