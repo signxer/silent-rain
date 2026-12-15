@@ -75,10 +75,13 @@ jobs:
           python -c "import hashlib,sys,pathlib,windows_update as w; z=pathlib.Path(sys.argv[1]); w.stage_update(z,sys.argv[2],pathlib.Path('VERSION').read_text().strip(),hashlib.sha256(z.read_bytes()).hexdigest())" $zip "$root/Moisten.exe"
           if ($LASTEXITCODE -ne 0) { throw "ZIP update check failed" }
           1..2 | ForEach-Object {
-            # Exercise the native HWND and WM_GETICON on the second launch.
+            # Verify the native window, class icons and Explorer taskbar properties.
             if ($_ -eq 2) { $env:QT_QPA_PLATFORM = "windows" }
             $app = Start-Process -FilePath "$root/Moisten.exe" -ArgumentList '--check-ui' -Wait -PassThru
-            if ($app.ExitCode -ne 0) { throw "Dashboard check failed ($($app.ExitCode))" }
+            if ($app.ExitCode -ne 0) {
+              Get-Content "$env:RUNNER_TEMP/moisten-ui-error.txt" -ErrorAction SilentlyContinue
+              throw "Dashboard check failed ($($app.ExitCode))"
+            }
           }
 
       - name: Upload artifact

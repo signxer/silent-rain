@@ -3523,6 +3523,14 @@ class MainWindow(_BaseWindow):
         self.splashScreen.setIconSize(QSize(128, 128))
         # Keep the page stack hidden until all controls belong to their final page.
         self.centralWidget().hide()
+        if QApplication.platformName() == "windows" and getattr(sys, "frozen", False):
+            # Explorer reads window properties when the taskbar button first appears.
+            try:
+                import windows_taskbar
+                clear = windows_taskbar.configure(int(self.winId()), _get_resource_path("icon.ico"), debug)
+                QApplication.instance().aboutToQuit.connect(clear)
+            except Exception as exc:
+                debug(f"Windows 任务栏属性设置失败: {exc}")
         self.show()
 
         self.cfg_password = ""
@@ -4075,10 +4083,11 @@ def _get_resource_path(filename):
 def _set_windows_app_id():
     """在创建任何 Qt 窗口前声明稳定的任务栏身份，跨版本、安装目录保持一致。"""
     import ctypes
+    from windows_taskbar import APP_ID
     try:
         set_id = ctypes.OleDLL("shell32").SetCurrentProcessExplicitAppUserModelID
         set_id.argtypes = [ctypes.c_wchar_p]
-        set_id("Signxer.Moisten.Desktop")
+        set_id(APP_ID)
     except (AttributeError, OSError) as exc:
         debug(f"无法设置 Windows 任务栏标识: {exc}")
 
@@ -4094,6 +4103,9 @@ def _windows_taskbar_icon():
 def _check_windows_icons(window):
     import ctypes
     from ctypes import wintypes
+    if getattr(sys, "frozen", False):
+        import windows_taskbar
+        windows_taskbar.verify(int(window.winId()), _get_resource_path("icon.ico"))
     send = ctypes.WinDLL("user32").SendMessageW
     send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     send.restype = ctypes.c_ssize_t
@@ -4109,7 +4121,12 @@ def main():
     except Exception as e:
         if sys.argv[1:] == ["--check-ui"]:
             import traceback
-            traceback.print_exc()
+            if sys.stderr is not None:
+                traceback.print_exc()
+            elif os.environ.get("RUNNER_TEMP"):
+                with open(os.path.join(os.environ["RUNNER_TEMP"], "moisten-ui-error.txt"),
+                          "w", encoding="utf-8") as report:
+                    traceback.print_exc(file=report)
             sys.exit(1)
         import traceback
         try:
