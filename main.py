@@ -5671,6 +5671,10 @@ class AutoLearner:
             debug(f"[工作线程 {worker_id+1}] phase=classify_page entry_not_found; initial_url={_safe_debug_url(initial_url)}; {_page_debug_state(detail_page)}")
             raise RuntimeError("课程详情页没有学习入口按钮（页面内容未渲染或入口类型未知）")
 
+        return await self._open_course_entry(detail_page, button, worker_id, percent)
+
+    async def _open_course_entry(self, detail_page, button, worker_id, percent=-1):
+        initial_url = detail_page.url
         existing_pages = set(detail_page.context.pages)
         label = (await button.inner_text()).strip()
         if label == "重新学习" and percent < 0:
@@ -8081,15 +8085,91 @@ class AutoLearner:
             _progress(_manual_progress_payload(done, total, summary))
         return stats
 
+    async def _manual_detail_lessons(self, page):
+        """按目录行识别课时，避免把评论和右侧总进度当作视频进度。"""
+        scan = r"""rows => rows.map((row, index) => {
+            const text = selector => row.querySelector(selector)?.innerText.trim() || '';
+            const label = text('.lesson-index');
+            const title = text('.lesson-name');
+            const rate = text('.lesson-rate').match(/(\d+(?:\.\d+)?)\s*%/);
+            const type = text('.lesson-class');
+            return {index, label, title, type, progress: rate ? Number(rate[1]) : null};
+        })"""
+        catalog = page.locator(".catalog .catalog-sec-item")
+        previous = None
+        for _ in range(8):
+            if self._stop_event.is_set():
+                return []
+            rows = await catalog.evaluate_all(scan)
+            videos = [r for r in rows if r["type"] == "视频"]
+            if videos and videos == previous and all(
+                    r["title"] and r["label"] and r["progress"] is not None for r in videos):
+                return videos
+            previous = videos
+            await page.wait_for_timeout(400)
+        if previous and any(not r["title"] or not r["label"] or r["progress"] is None for r in previous):
+            raise RuntimeError("课时目录或进度尚未加载完整")
+        return previous or []
+
+    async def _expand_manual_details(self, urls, log):
+        """分配线程之前展开详情页。保留单课、训练营和普通直链。"""
+        expanded = []
+        page = self.pages[0]
+        for task in urls:
+            if self._stop_event.is_set():
+                break
+            url = task if isinstance(task, str) else task.get("url", "")
+            if not _manual_course_detail_id(url):
+                expanded.append(task)
+                continue
+            log("正在采集课程详情页目录…", "blue")
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+                await page.wait_for_timeout(5000)
+                rows = await self._manual_detail_lessons(page)
+            except Exception as exc:
+                log(f"课程目录读取失败：{exc}", "yellow")
+                expanded.append({"url": url, "catalog_error": True})
+                continue
+            if len(rows) < 2:
+                expanded.append(task)
+                continue
+            pending = [row for row in rows if row["progress"] < 100]
+            log(f"专题班目录共 {len(rows)} 个视频课时，已完成 {len(rows)-len(pending)} 个，待学习 {len(pending)} 个", "blue")
+            for row in pending:
+                expanded.append({"url": url, "lesson": row,
+                                 "title": f"{row['label']} · {row['title']}"})
+        return expanded
+
+    async def _open_manual_lesson(self, page, lesson, wid):
+        rows = await self._manual_detail_lessons(page)
+        current = next((row for row in rows if row["label"] == lesson["label"]
+                        and row["title"] == lesson["title"]), None)
+        if current is None:
+            raise RuntimeError("详情目录未找到对应课时，已停止本项以避免重复播放")
+        if current["progress"] >= 100:
+            return None
+        target = page.locator(".catalog .catalog-sec-item").nth(current["index"]).locator(".lesson-name")
+        return await self._open_course_entry(page, target, wid)
+
     async def _learn_course_urls(self, urls: List[Union[str, Dict]], workers: int,
                                  _log, _progress, _hours, manual: "_ManualProgress" = None):
         """手动模式：直接打开课程详情URL学习（无需专题班）
 
         manual: 传入统一进度累加器时，按"门"折算到总进度里（不回退）。
         """
-        nw = min(workers, len(urls))
-        _log(f"共 {len(urls)} 个课程URL待学习，使用 {nw} 个线程", "blue")
-        # 手动模式的总体进度：一个 URL 学完（成功/失败/需人工）算一项
+        urls = await self._expand_manual_details(urls, _log)
+        if not urls:
+            if not self._stop_event.is_set():
+                _log("目录中的视频课时均已完成", "green")
+                if manual:
+                    manual.report("已完成")
+                else:
+                    _progress(_manual_progress_payload(0, 0, "已完成"))
+            return 0, 0
+        nw = min(workers, len(urls), len(self.pages))
+        _log(f"共 {len(urls)} 个学习任务，使用 {nw} 个线程", "blue")
+        # 多视频目录按课时计数，其余每个链接算一项。
         manual_total = len(urls)
         manual_done = [0]
         completed_count = failed_count = 0
@@ -8126,12 +8206,16 @@ class AutoLearner:
                 else:
                     url = task
                     title = (_manual_course_detail_id(url) or url.split("id=")[-1])[:40]
-                _log(f"[线程{wid+1}] 打开课程: {url}", "blue")
+                lesson = task.get("lesson") if isinstance(task, dict) else None
+                _log(f"[线程{wid+1}] 打开课程: {title if lesson else url}", "blue")
                 _progress({"wid": wid, "course": title, "progress": "-", "eta": "-", "status": "加载中"})
                 last_reported_progress = [None]
                 try:
-                    await wp.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
-                    await wp.wait_for_timeout(5000)
+                    if isinstance(task, dict) and task.get("catalog_error"):
+                        raise RuntimeError("目录未采集完整，已跳过以免仅播放第一节")
+                    if not (_manual_course_detail_id(url) and wp.url == url):
+                        await wp.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+                        await wp.wait_for_timeout(5000)
                     is_trainingcamp = bool(re.search(r"https?://[^/]+/trainingcamp/#/traincamp/study/", url))
                     if is_trainingcamp:
                         expected_route = url.split("#", 1)[-1].split("?", 1)[0].rstrip("/")
@@ -8185,7 +8269,8 @@ class AutoLearner:
                         play_ok = await self.find_and_play_trainingcamp_video(
                             wp, wid, on_progress, log_callback=_log)
                     elif path_detail:
-                        player = await self._enter_online_course_player(wp, wid)
+                        player = (await self._open_manual_lesson(wp, lesson, wid) if lesson
+                                  else await self._enter_online_course_player(wp, wid))
                         if player is None:
                             _log(f"[线程{wid+1}] 课程已完成，跳过播放", "green")
                             play_ok = True

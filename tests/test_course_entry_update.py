@@ -59,6 +59,8 @@ class FakePage:
         self.context.pages.append(self)
 
     def locator(self, selector):
+        if selector == ".catalog .catalog-sec-item":
+            return SimpleNamespace(evaluate_all=AsyncMock(return_value=[]))
         if selector == ".progress-contain [role='progressbar']":
             return self.progress
         return self.button
