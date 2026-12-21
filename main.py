@@ -8093,7 +8093,11 @@ class AutoLearner:
             const title = text('.lesson-name');
             const status = text('.lesson-rate');
             const rate = status.match(/(\d+(?:\.\d+)?)\s*%/);
-            const completed = /^(已完成|已学完|学习完成)$/.test(status);
+            // 完成后百分比会被图标替换。仅认本课时进度栏内可见的完成图标。
+            const mark = row.querySelector('.lesson-rate .iconyibaoming');
+            const completed = /^(已完成|已学完|学习完成)$/.test(status) ||
+                (!status && mark && mark.getClientRects().length > 0 &&
+                 getComputedStyle(mark).visibility === 'visible');
             const type = text('.lesson-class');
             return {index, label, title, type, progress: rate ? Number(rate[1]) : (completed ? 100 : null)};
         })"""

@@ -77,6 +77,53 @@ class ManualCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats, (1, 0))
         self.learner.find_and_play_video.assert_not_awaited()
 
+    async def test_finished_icon_excludes_only_confirmed_lessons(self):
+        async with async_playwright() as pw:
+            try:
+                browser = await pw.chromium.launch()
+            except Exception as exc:
+                self.skipTest(str(exc))
+            try:
+                page = await browser.new_page()
+                finished = {1, 4, 6, 8, 10}
+                icon = '<i class="iconfont iconyibaoming"></i>'
+                statuses = {i: icon for i in finished}
+                statuses.update({2: "(71.07%)", 3: "(61.15%)", 5: "(52.12%)",
+                                 7: "(67.46%)", 9: "(62.96%)"})
+                html = '<meta charset="utf-8"><div class="catalog">' + ''.join(
+                    f'<div class="catalog-sec-item"><div class="lesson-index">课时{i}</div>'
+                    f'<span class="lesson-class">视频</span><span class="lesson-name">视频{i}</span>'
+                    f'<span class="lesson-rate">{statuses.get(i, "(0%)")}</span></div>'
+                    for i in range(1, 19)) + '</div>'
+                await page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=html))
+                page.wait_for_timeout = AsyncMock(return_value=None)
+                self.learner.pages = [page]
+                log = Mock()
+                tasks = await self.learner._expand_manual_details([URL], log)
+                self.assertEqual([t["lesson"]["label"] for t in tasks],
+                                 [f"课时{i}" for i in range(1, 19) if i not in finished])
+                self.assertEqual(tasks[0]["lesson"]["progress"], 71.07)
+                log.assert_called_with("专题班目录共 18 个视频课时，已完成 5 个，待学习 13 个", "blue")
+                # 入队后刚完成的课时也应跳过，无需重试或点击。
+                rate = page.locator(".lesson-rate").nth(1)
+                await rate.evaluate("(el, html) => el.innerHTML = html", icon)
+                self.learner._open_course_entry = AsyncMock()
+                result = await self.learner._manual_detail_with_retry(
+                    page, URL, log, task=tasks[0], wid=0)
+                self.assertIsNone(result)
+                self.learner._open_course_entry.assert_not_awaited()
+                self.assertEqual(log.call_count, 2)
+                # 隐藏图标、进度栏外的同名图标和真正空白均不表示完成。
+                await rate.evaluate("""el => {
+                    el.firstElementChild.style.display = 'none';
+                    el.parentElement.append(el.firstElementChild.cloneNode());
+                    el.parentElement.lastElementChild.style.display = 'inline';
+                }""")
+                with self.assertRaisesRegex(RuntimeError, "进度尚未加载"):
+                    await self.learner._manual_detail_lessons(page, tasks[0]["lesson"])
+            finally:
+                await browser.close()
+
     async def test_catalog_eighteen_videos_ten_workers(self):
         async with async_playwright() as pw:
             try:
