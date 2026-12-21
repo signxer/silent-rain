@@ -420,6 +420,19 @@ def _page_url(page) -> str:
         return ""
 
 
+def _manual_course_detail_id(url: str) -> str:
+    """课程详情的编号在 hash 路径里，查询参数可能另有来源 ID。"""
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme not in ("http", "https") or parts.hostname != "u.ccb.com"
+                or parts.path.rstrip("/") != "/course"):
+            return ""
+        match = re.fullmatch(r"/detail/([a-zA-Z0-9_-]+)/?", parts.fragment.partition("?")[0])
+        return match[1] if match else ""
+    except ValueError:
+        return ""
+
+
 def _online_course_target_url(list_url: str, href: str) -> str:
     """仅将同站课程卡片的可导航 href 解析为直达地址。"""
     href = (href or "").strip()
@@ -5667,7 +5680,10 @@ class AutoLearner:
         for poll_index in range(16):
             if self._stop_event.is_set():
                 raise RuntimeError("学习任务已停止")
-            new_pages = [p for p in detail_page.context.pages if p not in existing_pages]
+            # 多个手动链接同时打开时，只接管本页弹出的播放器。
+            new_pages = [p for p in detail_page.context.pages
+                         if p not in existing_pages and not p.is_closed()
+                         and await p.opener() is detail_page]
             if new_pages:
                 player_page = new_pages[-1]
                 try:
@@ -8109,7 +8125,7 @@ class AutoLearner:
                     title = task.get("title") or url[:40]
                 else:
                     url = task
-                    title = (url.split("id=")[-1][:40] if "id=" in url else url[:40])
+                    title = (_manual_course_detail_id(url) or url.split("id=")[-1])[:40]
                 _log(f"[线程{wid+1}] 打开课程: {url}", "blue")
                 _progress({"wid": wid, "course": title, "progress": "-", "eta": "-", "status": "加载中"})
                 last_reported_progress = [None]
@@ -8123,7 +8139,8 @@ class AutoLearner:
                         _log(f"[线程{wid+1}] 训练营课程路由: {actual_route}", "blue")
                         if actual_route != expected_route:
                             _log(f"[线程{wid+1}] 训练营路由与目标不符，预期 {expected_route}", "yellow")
-                    if not is_trainingcamp:
+                    path_detail = _manual_course_detail_id(url)
+                    if not is_trainingcamp and not path_detail:
                         # 旧课程详情页需要先点击学习按钮；训练营路由已经直接进入组件学习页。
                         for kw in ["我要学习", "开始学习", "进入课程", "继续学习", "学习课程", "进入课程学习"]:
                             try:
@@ -8167,6 +8184,20 @@ class AutoLearner:
                     if is_trainingcamp:
                         play_ok = await self.find_and_play_trainingcamp_video(
                             wp, wid, on_progress, log_callback=_log)
+                    elif path_detail:
+                        player = await self._enter_online_course_player(wp, wid)
+                        if player is None:
+                            _log(f"[线程{wid+1}] 课程已完成，跳过播放", "green")
+                            play_ok = True
+                        else:
+                            try:
+                                play_ok = await self.find_and_play_video(player, wid, on_progress)
+                            finally:
+                                if player is not wp and not player.is_closed():
+                                    try:
+                                        await player.close()
+                                    except Exception as exc:
+                                        debug(f"关闭课程播放页失败: {type(exc).__name__}")
                     else:
                         play_ok = await self.find_and_play_video(wp, wid, on_progress)
 
@@ -8307,7 +8338,7 @@ class AutoLearner:
                 continue
 
             study_match = re.search(r"#/traincamp/study/([^/?#]+)/([^/?#]+)", url)
-            if study_match:
+            if study_match or _manual_course_detail_id(url):
                 if url not in course_urls:
                     course_urls.append(url)
                 continue

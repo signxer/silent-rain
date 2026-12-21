@@ -216,11 +216,55 @@ class CourseEntryTests(unittest.TestCase):
     def test_unlearned_detail_opens_player_in_new_page(self):
         page = FakePage("https://example.test/course/#/detail/123", progress=40)
         player = []
-        button = FakeButton(page, "继续学习", lambda: player.append(
-            FakePage("https://example.test/course/#/play/123", context=page.context)))
+        def open_pages():
+            popup = FakePage("https://example.test/course/#/play/123", context=page.context)
+            popup.opener = AsyncMock(return_value=page)
+            player.append(popup)
+            other = FakePage("https://example.test/course/#/play/456", context=page.context)
+            other.opener = AsyncMock(return_value=None)
+        button = FakeButton(page, "继续学习", open_pages)
         page.button = button
         result = asyncio.run(self.learner._enter_online_course_player(page, 0))
         self.assertIs(result, player[0])
+
+    @patch("main.WORKER_STAGGER_SECONDS", 0)
+    @patch("main.debug")
+    def test_manual_detail_route_reaches_player_once(self, _debug):
+        from learning_workflow import parse_manual_urls
+        url = "https://u.ccb.com/course/#/detail/12345678-1234-4321-abcd-0123456789ab"
+        for suffix in ("", "/?source=share"):
+            with self.subTest(suffix=suffix):
+                link = url + suffix
+                _, urls, counts = parse_manual_urls(link + "\n" + link)
+                self.assertEqual(counts["课程页"], 2)
+                page = FakePage(link, progress=0)
+                page.goto = AsyncMock()
+                popup = FakePage("https://u.ccb.com/course/#/play/123")
+                popup.opener = AsyncMock(return_value=page)
+                popup.close = AsyncMock()
+                page.button = FakeButton(page, "立即学习", lambda: page.context.pages.append(popup))
+                self.learner.pages = [page]
+                self.learner.study_goal = 0
+                self.learner.find_and_play_video = AsyncMock(return_value=True)
+                asyncio.run(self.learner.learn_from_urls(urls, log_callback=MagicMock()))
+                page.goto.assert_awaited_once()
+                self.assertEqual(page.goto.await_args.args[0], link)
+                self.learner.find_and_play_video.assert_awaited_once()
+                self.assertIs(self.learner.find_and_play_video.await_args.args[0], popup)
+                popup.close.assert_awaited_once()
+                self.assertEqual(self.learner.last_stats, (1, 0))
+
+    @patch("main.WORKER_STAGGER_SECONDS", 0)
+    @patch("main.debug")
+    def test_manual_completed_detail_skips_playback(self, _debug):
+        page = FakePage("https://u.ccb.com/course/#/detail/123", progress=100)
+        page.goto = AsyncMock()
+        self.learner.pages = [page]
+        self.learner.study_goal = 0
+        self.learner.find_and_play_video = AsyncMock()
+        asyncio.run(self.learner.learn_from_urls([page.url], log_callback=MagicMock()))
+        self.learner.find_and_play_video.assert_not_awaited()
+        self.assertEqual(self.learner.last_stats, (1, 0))
 
     def test_relearn_button_without_progress_is_not_clicked(self):
         page = FakePage("https://example.test/course/#/detail/123")
