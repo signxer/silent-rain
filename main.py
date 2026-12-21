@@ -8085,15 +8085,17 @@ class AutoLearner:
             _progress(_manual_progress_payload(done, total, summary))
         return stats
 
-    async def _manual_detail_lessons(self, page):
+    async def _manual_detail_lessons(self, page, lesson=None):
         """按目录行识别课时，避免把评论和右侧总进度当作视频进度。"""
         scan = r"""rows => rows.map((row, index) => {
             const text = selector => row.querySelector(selector)?.innerText.trim() || '';
             const label = text('.lesson-index');
             const title = text('.lesson-name');
-            const rate = text('.lesson-rate').match(/(\d+(?:\.\d+)?)\s*%/);
+            const status = text('.lesson-rate');
+            const rate = status.match(/(\d+(?:\.\d+)?)\s*%/);
+            const completed = /^(已完成|已学完|学习完成)$/.test(status);
             const type = text('.lesson-class');
-            return {index, label, title, type, progress: rate ? Number(rate[1]) : null};
+            return {index, label, title, type, progress: rate ? Number(rate[1]) : (completed ? 100 : null)};
         })"""
         catalog = page.locator(".catalog .catalog-sec-item")
         previous = None
@@ -8102,13 +8104,19 @@ class AutoLearner:
                 return []
             rows = await catalog.evaluate_all(scan)
             videos = [r for r in rows if r["type"] == "视频"]
+            if lesson is not None:
+                # 其他线程完成后，已学行可能暂时没有百分比，不能阻塞目标课时。
+                videos = [row for row in videos if row["label"] == lesson["label"]
+                          and row["title"] == lesson["title"]]
             if videos and videos == previous and all(
                     r["title"] and r["label"] and r["progress"] is not None for r in videos):
                 return videos
             previous = videos
             await page.wait_for_timeout(400)
-        if previous and any(not r["title"] or not r["label"] or r["progress"] is None for r in previous):
-            raise RuntimeError("课时目录或进度尚未加载完整")
+        if previous and any(not r["title"] or not r["label"] for r in previous):
+            raise RuntimeError("课时编号或标题尚未加载完整")
+        if lesson is not None and previous and previous[0]["progress"] is None:
+            raise RuntimeError(f"{lesson['label']} 的进度尚未加载")
         return previous or []
 
     async def _expand_manual_details(self, urls, log):
@@ -8119,38 +8127,72 @@ class AutoLearner:
             if self._stop_event.is_set():
                 break
             url = task if isinstance(task, str) else task.get("url", "")
-            if not _manual_course_detail_id(url):
+            if not _manual_course_detail_id(url) or (isinstance(task, dict) and task.get("lesson")):
                 expanded.append(task)
                 continue
             log("正在采集课程详情页目录…", "blue")
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
-                await page.wait_for_timeout(5000)
-                rows = await self._manual_detail_lessons(page)
+                rows = await self._manual_detail_with_retry(page, url, log)
             except Exception as exc:
                 log(f"课程目录读取失败：{exc}", "yellow")
                 expanded.append({"url": url, "catalog_error": True})
                 continue
+            if self._stop_event.is_set():
+                break
             if len(rows) < 2:
                 expanded.append(task)
                 continue
-            pending = [row for row in rows if row["progress"] < 100]
+            # 首次采集暂缺百分比的课时也入队，打开时再次确认，不能误判为已完成。
+            pending = [row for row in rows if row["progress"] is None or row["progress"] < 100]
             log(f"专题班目录共 {len(rows)} 个视频课时，已完成 {len(rows)-len(pending)} 个，待学习 {len(pending)} 个", "blue")
             for row in pending:
                 expanded.append({"url": url, "lesson": row,
                                  "title": f"{row['label']} · {row['title']}"})
         return expanded
 
-    async def _open_manual_lesson(self, page, lesson, wid):
-        rows = await self._manual_detail_lessons(page)
-        current = next((row for row in rows if row["label"] == lesson["label"]
-                        and row["title"] == lesson["title"]), None)
-        if current is None:
-            raise RuntimeError("详情目录未找到对应课时，已停止本项以避免重复播放")
-        if current["progress"] >= 100:
-            return None
-        target = page.locator(".catalog .catalog-sec-item").nth(current["index"]).locator(".lesson-name")
-        return await self._open_course_entry(page, target, wid)
+    async def _manual_detail_with_retry(self, page, url, log, *, task=None, wid=None, progress=None):
+        """首次采集返回目录，指定课时则打开对应播放器。只重试进入播放器之前的操作。"""
+        lesson = task["lesson"] if task else None
+        label = f"[线程{wid+1}] {lesson['label']}" if lesson else "课程目录"
+        for attempt in range(3):
+            if self._stop_event.is_set():
+                return None
+            try:
+                # 同文档切换 hash 会复用旧播放器。重试和从播放器返回时加载新文档。
+                current_url = _page_url(page)
+                if attempt or (current_url != url and _same_document_url(current_url, url)):
+                    await page.goto("about:blank", wait_until="domcontentloaded", timeout=10000)
+                if attempt or not lesson or current_url != url:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
+                    await page.wait_for_timeout(5000)
+                if not lesson:
+                    return await self._manual_detail_lessons(page)
+                rows = await self._manual_detail_lessons(page, lesson)
+                if self._stop_event.is_set():
+                    return None
+                if len(rows) != 1:
+                    raise RuntimeError("未能按编号和标题唯一定位课时")
+                current = rows[0]
+                if current["progress"] >= 100:
+                    return None
+                target = page.locator(".catalog .catalog-sec-item").nth(current["index"]).locator(".lesson-name")
+                if (await target.inner_text(timeout=3000)).strip() != lesson["title"]:
+                    raise RuntimeError("目录顺序已变化")
+                return await self._open_course_entry(page, target, wid)
+            except Exception as exc:
+                if self._stop_event.is_set():
+                    return None
+                if attempt == 2 or _access_error_route(page) or page.is_closed():
+                    raise
+                delay = 2 * (attempt + 1)
+                status = f"重试 {attempt+1}/2"
+                log(f"{label} 打开失败：{exc}，{delay} 秒后{status}", "yellow")
+                if progress:
+                    progress({"wid": wid, "course": task["title"], "progress": "-", "eta": "-", "status": status})
+                for _ in range(delay * 4):
+                    if self._stop_event.is_set():
+                        return None
+                    await page.wait_for_timeout(250)
 
     async def _learn_course_urls(self, urls: List[Union[str, Dict]], workers: int,
                                  _log, _progress, _hours, manual: "_ManualProgress" = None):
@@ -8213,7 +8255,7 @@ class AutoLearner:
                 try:
                     if isinstance(task, dict) and task.get("catalog_error"):
                         raise RuntimeError("目录未采集完整，已跳过以免仅播放第一节")
-                    if not (_manual_course_detail_id(url) and wp.url == url):
+                    if not lesson and not (_manual_course_detail_id(url) and wp.url == url):
                         await wp.goto(url, wait_until="domcontentloaded", timeout=PAGE_NAV_TIMEOUT)
                         await wp.wait_for_timeout(5000)
                     is_trainingcamp = bool(re.search(r"https?://[^/]+/trainingcamp/#/traincamp/study/", url))
@@ -8269,8 +8311,13 @@ class AutoLearner:
                         play_ok = await self.find_and_play_trainingcamp_video(
                             wp, wid, on_progress, log_callback=_log)
                     elif path_detail:
-                        player = (await self._open_manual_lesson(wp, lesson, wid) if lesson
-                                  else await self._enter_online_course_player(wp, wid))
+                        if lesson:
+                            player = await self._manual_detail_with_retry(
+                                wp, url, _log, task=task, wid=wid, progress=_progress)
+                        else:
+                            player = await self._enter_online_course_player(wp, wid)
+                        if player is None and self._stop_event.is_set():
+                            break
                         if player is None:
                             _log(f"[线程{wid+1}] 课程已完成，跳过播放", "green")
                             play_ok = True
