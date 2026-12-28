@@ -64,7 +64,7 @@ class ExamUrlTests(unittest.TestCase):
     def test_enabled_exam_is_solved_and_reported(self):
         out, _captured = self._run([EXAM_URL])
         self.assertEqual(out["passed"], 1)
-        self.assertTrue(any("开始考试" in m for m in self.logs), self.logs)
+        self.assertIn("开始考试：1 场（自动答题）", self.logs)
         # 逐场结果由共用的 _solve_exam_tasks 打印（这里被替换掉了），
         # 所以只校验进度载荷把通过/未通过如实报出来
         final = self.progress[-1]
@@ -502,3 +502,45 @@ class AnswerExamResilienceTests(unittest.TestCase):
         out = asyncio.run(self.client.answer_exam(questions, log=None))
         self.assertEqual(out[1]["choices"], ["A"])
         self.assertEqual(len(self.calls), 1, "一次就拿全就不必再问")
+
+
+class ExamGradeTests(unittest.TestCase):
+    def test_both_pages_use_same_grade_rules(self):
+        for score, flag, paper, expected in [
+            ("100", None, {"maxScore": "100"}, "passed"),
+            (100, None, {"passScore": 60}, "passed"),
+            (100, False, {"maxScore": 100}, "pending"),
+            (100, None, {"maxScore": 150}, "pending"),
+            (100, None, {"passScore": 120, "maxScore": 150}, "failed"),
+            (60, None, {"passScore": "60"}, "passed"),
+            (59, None, {"passScore": "60"}, "failed"),
+            (None, "false", {}, "failed"),
+            (None, "0", {}, "failed"),
+            (None, "true", {}, "passed"),
+            (None, None, {}, "pending"),
+        ]:
+            with self.subTest(score=score, flag=flag, paper=paper):
+                row = {"score": score, "isPass": flag, "isShowScore": True}
+                finish = AutoLearner._exam_grade(dict(row, userStatus="Done"), paper)
+                preview = AutoLearner._exam_result_from_records(
+                    {"records": [dict(row, status="Done")]}, paper)
+                self.assertEqual(finish, preview)
+                self.assertEqual(finish["status"], expected)
+
+    def test_pending_is_not_failure_or_retake(self):
+        from unittest.mock import AsyncMock
+        learner = AutoLearner.__new__(AutoLearner)
+        learner._stop_event = threading.Event()
+        learner.exam_retry_hook = AsyncMock()
+        learner._solve_one_exam = AsyncMock(return_value=learner._exam_grade(
+            {"userStatus": "Done", "score": 100, "isShowScore": True, "isPass": False},
+            {"passScore": 60}))
+        stats = asyncio.run(learner._solve_exam_tasks([{"name": "测试"}], 0, lambda *_: None))
+        self.assertEqual((stats["passed"], stats["failed"], stats["pending"]), (0, 0, 1))
+        self.assertFalse(stats["all_ok"])
+        learner.exam_retry_hook.assert_not_awaited()
+
+    def test_marking_takes_priority_over_old_result(self):
+        result = AutoLearner._exam_result_from_records({
+            "lastStatus": "Marking", "records": [{"status": "Done", "isPass": False}]})
+        self.assertEqual(result["status"], "pending")

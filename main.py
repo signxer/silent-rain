@@ -3,6 +3,7 @@ import asyncio
 from course_hours import CARD_CREDITS, DETAIL_CREDITS, course_hours
 import json
 import inspect
+import math
 import os
 import platform
 import queue
@@ -786,7 +787,7 @@ def _exam_needs_retake_choice(result: Optional[Dict]) -> bool:
     if status in ("failed", "error"):
         return True
     if status == "skipped":
-        return not any(key in detail for key in ("已通过", "待批阅"))
+        return not any(key in detail for key in ("已通过", "待批阅", "待确认"))
     return False
 
 EXAM_SYSTEM_PROMPT = """你是中国建设银行在线学习平台的考试答题助手，需要判断题目的正确答案。
@@ -3788,6 +3789,8 @@ class AutoLearner:
             submitTime: m.submitTime || '',
             isShowScore: m.isShowScore,
             score: m.score,
+            maxScore: m.maxScore,
+            passScore: m.passScore,
             isPass: m.isPass,
             isAllowRepeat: m.isAllowRepeat,
             examTimes: m.examTimes,
@@ -4044,7 +4047,7 @@ class AutoLearner:
         走的都是这一段 —— 保证"逻辑和现有考试一样"。
         """
         prefix = f"[工作线程 {worker_id+1}] 考试"
-        state = {"found": len(exam_tasks), "passed": 0, "failed": 0, "skipped": 0,
+        state = {"found": len(exam_tasks), "pending": 0, "passed": 0, "failed": 0, "skipped": 0,
                  "errors": 0, "all_ok": True, "page_has_media": False}
         if not exam_tasks:
             return state
@@ -4093,6 +4096,10 @@ class AutoLearner:
             if status == "passed":
                 state["passed"] += 1
                 _log(f"{prefix} 「{task['name']}」已完成：{result.get('detail', '')}", "green")
+            elif status == "pending":
+                state["pending"] += 1
+                state["all_ok"] = False
+                _log(f"{prefix} 「{task['name']}」已交卷：{result.get('detail', '')}", "yellow")
             elif status == "failed":
                 state["failed"] += 1
                 state["all_ok"] = False
@@ -4106,7 +4113,7 @@ class AutoLearner:
                 _log(f"{prefix} 「{task['name']}」答题失败：{result.get('detail', '')}", "red")
 
         summary = (f"考试处理完成：通过 {state['passed']}，未通过 {state['failed']}，"
-                   f"跳过 {state['skipped']}，异常 {state['errors']}")
+                   f"待确认 {state['pending']}，跳过 {state['skipped']}，异常 {state['errors']}")
         _log(f"{prefix} {summary}", "green" if state["all_ok"] else "yellow")
         return state
 
@@ -4180,9 +4187,8 @@ class AutoLearner:
         const records = (Array.isArray(vm.examSubList) ? vm.examSubList : []).map(r => ({
             submitTime: r.submitTime || '',
             status: r.status || '',
-            score: (typeof r.score === 'number') ? r.score : null,
-            isPass: (r.isPass === true || r.isPass === 'true' || r.isPass === 1) ? true
-                   : (r.isPass === false || r.isPass === 'false' || r.isPass === 0) ? false : null
+            score: r.score,
+            isPass: r.isPass
         }));
         return {
             arrangeName: m.arrangeName || '',
@@ -4192,6 +4198,8 @@ class AutoLearner:
             examTimes: m.examTimes,
             usedExamTimes: m.usedExamTimes,
             isAllowRepeat: !!m.isAllowRepeat,
+            maxScore: m.maxScore,
+            passScore: m.passScore,
             records: records
         };
     }"""
@@ -4225,30 +4233,69 @@ class AutoLearner:
         return None
 
     @staticmethod
-    def _exam_result_from_records(data: Dict) -> Optional[Dict]:
+    def _exam_result_from_records(data: Dict, paper=None) -> Optional[Dict]:
         """把说明页的考试记录翻译成 {status, detail}；无有效记录返回 None。"""
         records = [r for r in (data.get("records") or []) if r.get("status") == "Done"]
         last_status = (data.get("lastStatus") or "").strip()
+        if last_status in ("Submited", "Submitted", "Marking"):
+            return {"status": "pending", "detail": f"已交卷待批阅（{last_status}）"}
         if not records:
-            if last_status in ("Submited", "Marking"):
-                return {"status": "passed", "detail": f"已交卷待批阅（{last_status}）"}
-            # NotStarted / Evaluating（考试进行中，按钮是「继续考试」）→ 没有结论，继续考
+            return None
+        return AutoLearner._exam_grade({**data, **records[0]}, paper)
+
+    @staticmethod
+    def _exam_grade(record: Dict, paper=None) -> Dict:
+        """说明页和成绩页共用。Done 只说明已完成，缺失的通过标记不能当成 False。"""
+        def number(value):
+            if isinstance(value, bool):
+                return None
+            try:
+                n = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return n if math.isfinite(n) and n >= 0 else None
+
+        def flag(value):
+            token = str(value).strip().lower()
+            if token in ("true", "1"):
+                return True
+            if token in ("false", "0"):
+                return False
             return None
 
-        latest = records[0]
-        bits = []
-        if latest.get("submitTime"):
-            bits.append(f"交卷 {latest['submitTime']}")
-        if data.get("isShowScore") and latest.get("score") is not None:
-            bits.append(f"得分 {latest['score']}")
-        if latest.get("isPass") is True:
-            bits.append("已通过")
-            return {"status": "passed", "detail": "，".join(bits)}
-        if latest.get("isPass") is False:
-            bits.append("未通过")
-            return {"status": "failed", "detail": "，".join(bits)}
-        bits.append(f"状态 {last_status or '未知'}")
-        return {"status": "passed", "detail": "，".join(bits)}
+        def limit(key):
+            return number((paper or {}).get(key)) or number(record.get(key))
+
+        status = record.get("userStatus") or record.get("status")
+        bits = [f"状态 {status or '未知'}"]
+        if record.get("submitTime"):
+            bits.append(f"交卷 {record['submitTime']}")
+        score = number(record.get("score")) if flag(record.get("isShowScore")) else None
+        if score is not None:
+            bits.append(f"得分 {score:g}")
+        if status != "Done":
+            return {"status": "pending", "detail": "，".join(bits + ["已交卷待批阅"])}
+
+        passed = flag(record.get("isPass"))
+        threshold, maximum = limit("passScore"), limit("maxScore")
+        by_score = None
+        if score is not None and (not maximum or score <= maximum):
+            if threshold and (not maximum or threshold <= maximum):
+                bits.append(f"及格线 {threshold:g}")
+                by_score = score >= threshold
+            elif not threshold and maximum and score == maximum:
+                bits.append("满分")
+                by_score = True
+
+        if passed is None:
+            passed = by_score
+        elif by_score is not None and passed != by_score:
+            bits.append("分数与通过标记不一致")
+            passed = None
+        if passed is None:
+            return {"status": "pending", "detail": "，".join(bits + ["结果待确认，请查看考试记录"])}
+        return {"status": "passed" if passed else "failed",
+                "detail": "，".join(bits + ["已通过" if passed else "未通过"])}
 
     async def _pace_exam_submission(self, delay_seconds: float, prefix: str, _log) -> float:
         """交卷前按模拟答题时长等待，返回实际等待的秒数。
@@ -4339,7 +4386,7 @@ class AutoLearner:
                 records = None
             if records:
                 prior = self._exam_result_from_records(records)
-                if prior and "已通过" in (prior.get("detail") or ""):
+                if prior and prior["status"] == "passed":
                     again = await self._confirm_retake_passed_exam(
                         task, prior.get("detail") or "", _log)
                     if not again:
@@ -4347,7 +4394,9 @@ class AutoLearner:
                                 "detail": f"上次已通过（{prior['detail']}），不再重考"}
                     _log(f"「{task.get('name', '')}」按用户选择再考一次", "blue")
                     # 继续往下走：说明页此时的按钮是「再考一次」
-                if prior and "待批阅" in (prior.get("detail") or ""):
+                if prior and prior["status"] == "pending":
+                    if "待确认" in prior["detail"]:
+                        return prior
                     # 待批阅通常意味着"考过了、还没出分"。默认跳过，但给用户
                     # 一个确认机会，避免刚交卷的考试被径直略过用户却不知道。
                     proceed = await self._confirm_attending(prior.get("detail") or "", _log)
@@ -4508,9 +4557,10 @@ class AutoLearner:
             preview_result = await self._read_exam_result_from_preview(
                 exam_page, task, {"arrangeId": paper.get("arrangeId"),
                                   "userExamMapId": paper.get("userExamMapId")}, _log)
+            outcome = None
             if preview_result:
-                outcome = self._exam_result_from_records(preview_result)
-                if outcome:
+                outcome = self._exam_result_from_records(preview_result, paper)
+                if outcome and outcome["status"] != "pending":
                     debug(f"{prefix} 说明页记录: {preview_result}")
                     if outcome["status"] == "failed" and preview_result.get("isAllowRepeat"):
                         debug(f"{prefix} 该考试允许重考（{preview_result.get('usedExamTimes')}/"
@@ -4526,35 +4576,20 @@ class AutoLearner:
             try:
                 await exam_page.goto(finished_url, wait_until="domcontentloaded", timeout=30000)
                 await exam_page.wait_for_selector(".finishContainer", state="attached", timeout=PAGE_NAV_TIMEOUT)
-                score = None
-                for _ in range(20):
+                for attempt in range(20):
                     try:
                         score = await exam_page.evaluate(self._EXAM_RESULT_JS)
                     except Exception:
                         score = None
-                    if score:
-                        break
+                    if score and score.get("userStatus"):
+                        outcome = self._exam_grade(score, paper)
+                        if outcome["status"] != "pending" or attempt >= 3:
+                            break
                     await exam_page.wait_for_timeout(PAGE_SHORT_WAIT)
             except Exception as e:
                 debug(f"{prefix} 读取成绩失败: {e}")
-                score = None
 
-            if not score:
-                return {"status": "passed", "detail": "答案已提交（未取到成绩，请到考试记录中确认）"}
-
-            user_status = score.get("userStatus") or ""
-            detail_bits = [f"状态 {user_status or '未知'}"]
-            if score.get("submitTime"):
-                detail_bits.append(f"交卷 {score['submitTime']}")
-            if score.get("isShowScore") and score.get("score") is not None:
-                detail_bits.append(f"得分 {score['score']}")
-            detail = "，".join(detail_bits)
-
-            if user_status == "Done":
-                if score.get("isPass"):
-                    return {"status": "passed", "detail": detail}
-                return {"status": "failed", "detail": detail + "（未通过，请查看答卷）"}
-            return {"status": "passed", "detail": detail + "（待批阅）"}
+            return outcome or {"status": "pending", "detail": "答案已提交，未取到成绩，请查看考试记录"}
         finally:
             try:
                 await exam_page.close()
@@ -8113,7 +8148,7 @@ class AutoLearner:
             return {"found": total, "passed": 0, "failed": 0, "skipped": total,
                     "errors": 0, "all_ok": False}
 
-        _log(f"\n开始考试：{total} 场（自动答题）", "bold blue")
+        _log(f"开始考试：{total} 场（自动答题）", "bold blue")
         debug(f"手动模式考试URL: {total} 场")
         if manual is not None:
             manual.set_total("exam", total)
@@ -8122,8 +8157,10 @@ class AutoLearner:
             _progress(_manual_progress_payload(0, total, "正在考试"))
         stats = await self._solve_exam_tasks(tasks, 0, _log)
         done = (stats.get("passed", 0) + stats.get("failed", 0)
-                + stats.get("skipped", 0) + stats.get("errors", 0))
+                + stats.get("pending", 0) + stats.get("skipped", 0) + stats.get("errors", 0))
         summary = f"考试 通过{stats.get('passed', 0)} 未通过{stats.get('failed', 0)}"
+        if stats.get("pending"):
+            summary += f" 待确认{stats['pending']}"
         if manual is not None:
             # 直接把该阶段的完成数置为实际处理数（幂等，避免重复累加）
             manual._phase_done["exam"] = max(manual._phase_done.get("exam", 0), done)
