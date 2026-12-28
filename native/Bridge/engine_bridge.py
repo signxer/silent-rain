@@ -266,7 +266,7 @@ class EngineBridge:
             self.respond(req_id, error={"code": -32603, "message": "已有任务在运行"})
             return True
 
-        if background and method in {"update.check", "exam.test_connection"}:
+        if background and method in {"update.check", "exam.test_connection", "input.parse_urls"}:
             threading.Thread(target=self._dispatch, args=(fn, params, req_id), daemon=True).start()
         else:
             self._dispatch(fn, params, req_id)
@@ -771,10 +771,13 @@ class EngineBridge:
         return {"accepted": self._runner.run(reply(), timeout=5)}
 
     def _m_parse_urls(self, params):
-        from learning_workflow import parse_manual_urls
+        from learning_workflow import expand_manual_text, parse_manual_urls
 
-        lines, urls, types = parse_manual_urls(str(params.get("text") or ""))
-        return {"urls": urls, "invalid": len(lines) - len(urls), "types": types}
+        text = str(params.get("text") or "")
+        if params.get("expand"):
+            text = expand_manual_text(text)
+        lines, urls, types = parse_manual_urls(text)
+        return {"text": text, "urls": urls, "invalid": len(lines) - len(urls), "types": types}
 
     def _account_info(self, config):
         """启动和查看设置只读取账号及保存标记，不解密旧文件、不访问钥匙串。"""

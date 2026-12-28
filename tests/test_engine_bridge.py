@@ -29,6 +29,23 @@ class EngineBridgeProtocolTests(unittest.TestCase):
     def _lines(self, out):
         return [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
 
+    def test_expand_pasted_links_offline_and_keep_unresolved_lines(self):
+        bridge, _ = self._bridge()
+        short = "https://s.u.ccb.com/Ab123"
+        full = "https://u.ccb.com/ote/#/exampreview?examArrangeID=abc&domainName=u.ccb.com"
+        text = f"{short}\n\n说明\n{short}\n{short}x"
+        def resolve(url):
+            if url == short:
+                return full
+            raise TimeoutError()
+        with patch("learning_workflow._resolve_short_link", side_effect=resolve) as mock:
+            result = bridge._m_parse_urls({"text": text, "expand": True})
+            self.assertEqual(mock.call_count, 2)
+        self.assertEqual(result["text"], f"{full}\n\n说明\n{full}\n{short}x")
+        self.assertEqual(result["urls"], [full, full, short+"x"])
+        self.assertEqual(result["types"]["考试"], 2)
+        self.assertEqual(result["types"]["短链接"], 1)
+
     def test_version_roundtrip(self):
         bridge, out = self._bridge()
         ok = bridge.handle_line('{"jsonrpc":"2.0","id":1,"method":"engine.version"}')

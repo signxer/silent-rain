@@ -224,7 +224,7 @@ struct DashboardView: View {
                             .glassEffectID("task", in: controls)
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.status == .starting || model.installationRequested)
+                    .disabled(model.status == .starting || model.installationRequested || (model.resolvingLinks && !model.active))
                     .accessibilityIdentifier("task-action")
                 }
 

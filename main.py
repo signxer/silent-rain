@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import asyncio
+import http.client
 from course_hours import CARD_CREDITS, DETAIL_CREDITS, course_hours
 import json
 import inspect
@@ -420,6 +421,50 @@ def _page_url(page) -> str:
         return str(getattr(page, "url", "") or "")
     except Exception:
         return ""
+
+
+_SHORT_LINK = re.compile(r"https?://s\.u\.ccb\.com(/[a-zA-Z0-9_-]+/?(?:\?[^\s#]*)?)(?:#\S*)?", re.I)
+
+
+def manual_short_link(text):
+    """兼容聊天软件粘贴的转义斜杠、不换行空格和句末标点。"""
+    text = text.replace(r"\:", ":").replace(r"\/", "/").replace("&#x20;", " ").strip().rstrip("。，、；！？.,;）】>")
+    match = _SHORT_LINK.fullmatch(text)
+    if not match:
+        return ""
+    return "https://s.u.ccb.com" + match[1]
+
+
+def _short_location(url):
+    # 独立请求，不发送登录凭证、不自动跟随跳转，也不访问目标页面。
+    conn = http.client.HTTPSConnection("s.u.ccb.com", timeout=6, context=_deepseek_ssl_context())
+    try:
+        conn.request("GET", url[len("https://s.u.ccb.com"):])
+        with conn.getresponse() as response:
+            if response.status not in (301, 302, 303, 307, 308):
+                raise ValueError("短链接可能已失效")
+            return response.getheader("Location") or ""
+    finally:
+        conn.close()
+
+
+def _resolve_short_link(url):
+    visited = set()
+    for _ in range(3):
+        if not url or url in visited:
+            break
+        visited.add(url)
+        location = _short_location(url)
+        if not location or "\\" in location or any(c.isspace() for c in location):
+            break
+        target = urljoin(url, location)
+        parts = urlsplit(target)
+        if parts.scheme != "https":
+            break
+        if parts.netloc.lower() == "u.ccb.com":
+            return target
+        url = manual_short_link(target)
+    raise ValueError("跳转地址无效或不属于建行学习")
 
 
 def _manual_course_detail_id(url: str) -> str:
@@ -8537,6 +8582,43 @@ class AutoLearner:
 
         page = self.pages[0]
 
+        expanded = []
+        seen_short = set()
+        short_targets = set()
+        unresolved = 0
+        for index, original in enumerate(urls, 1):
+            short = manual_short_link(original)
+            if not short:
+                expanded.append(original)
+                continue
+            if short in seen_short:
+                continue
+            seen_short.add(short)
+            if self._stop_event.is_set():
+                return False
+            _progress(_manual_progress_payload(0, 0, "正在解析短链接"))
+            for attempt in range(2):
+                try:
+                    target = await asyncio.to_thread(_resolve_short_link, short)
+                    break
+                except (OSError, http.client.HTTPException):
+                    if not attempt and not self._stop_event.is_set():
+                        await asyncio.sleep(0.5)
+                        continue
+                    target = ""
+                except ValueError:
+                    target = ""
+                break
+            if self._stop_event.is_set():
+                return False
+            if not target:
+                unresolved += 1
+                _log(f"第 {index} 条短链接无法解析，请检查网络或粘贴学习页面完整地址", "yellow")
+                continue
+            short_targets.add(target)
+            expanded.append(target)
+        urls = list(dict.fromkeys(expanded)) if seen_short else expanded
+
         # 区分专题班、训练营详情与课程URL。
         workshop_ids = []
         trainingcamp_ids = []
@@ -8572,6 +8654,9 @@ class AutoLearner:
 
             m = re.search(r'id=([a-f0-9\-]+)', url)
             if not m:
+                if url in short_targets:
+                    unresolved += 1
+                    _log("短链接已展开，但目标页面暂不支持，请粘贴学习详情页地址", "yellow")
                 continue
             uid = m.group(1)
             if "/course/" in url or "#/course" in url:
@@ -8581,11 +8666,21 @@ class AutoLearner:
                 if uid not in workshop_ids:
                     workshop_ids.append(uid)
 
+        if seen_short:
+            counts = (("频道", channel_urls), ("训练营", trainingcamp_ids), ("课程", course_urls),
+                      ("专题班", workshop_ids), ("考试", exam_urls))
+            summary = " · ".join(f"{name} {len(items)}" for name, items in counts if items)
+            if summary:
+                _log(f"展开短链接后共识别到：{summary}", "blue")
         debug(f"手动模式URL分类: 共{len(urls)}条 → 频道{len(channel_urls)} "
               f"训练营{len(trainingcamp_ids)} 课程{len(course_urls)} "
               f"专题班{len(workshop_ids)} 考试{len(exam_urls)}")
         if not (channel_urls or trainingcamp_ids or course_urls or workshop_ids
                 or exam_urls):
+            if unresolved:
+                self.last_stats = (0, unresolved)
+                _progress(_manual_progress_payload(0, 0, "短链接解析失败"))
+                return False
             # 一条都没认出来：明确告诉用户，别让进度环停在"准备中"
             debug(f"手动模式: {len(urls)} 条 URL 都没识别出类型")
             _progress(_manual_progress_payload(0, 0, "未识别到可学习的链接"))
@@ -8625,6 +8720,10 @@ class AutoLearner:
             self.last_stats = await self._learn_course_urls(
                 deduplicated_urls, workers, _log, _progress, _hours, manual
             )
+
+        if unresolved:
+            success, failed = self.last_stats
+            self.last_stats = (success, failed + unresolved)
 
         # 考试链接：与训练营课程页里的考试走完全相同的逻辑
         # （读题 → 问 DeepSeek → 回填提交 → 读成绩 → 未通过时询问是否重考）

@@ -1,12 +1,14 @@
 """Learning workflow shared by the desktop frontends."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, wait
+import http.client
 import json
 import math
 import re
 from datetime import datetime
 from decimal import Decimal
 
-from main import _atomic_json_dump
+from main import _atomic_json_dump, manual_short_link, _resolve_short_link
 from course_hours import CourseCounter
 
 WORKSHOPS_URL = "https://u.ccb.com/workshop/#/index?collegeId=&departmentId=&orderby=praise"
@@ -50,12 +52,46 @@ def resolve_required_goal(required_value, last_recorded=0):
     return 0.0, "missing"
 
 
+_short_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="short-link")
+
+
+def expand_manual_text(text):
+    """仅在后台调用。按行替换成功的短链，保留空行、说明及未能解析的原文。"""
+    lines = text.split("\n")
+    keys = [manual_short_link(line) for line in lines]
+    jobs = {key: _short_pool.submit(_resolve_short_link, key)
+            for key in dict.fromkeys(keys) if key}
+    if not jobs:
+        return text
+    done, pending = wait(jobs.values(), timeout=8)
+    for future in pending:
+        future.cancel()
+    replacements = {}
+    for key, job in jobs.items():
+        if job not in done:
+            continue
+        try:
+            target = job.result()
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        if not parse_manual_urls(target)[2]["未知"]:
+            replacements[key] = target
+    return "\n".join(replacements.get(key, line) for key, line in zip(keys, lines))
+
+
 def parse_manual_urls(text):
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    valid = [url for url in lines if "ccb.com" in url and url.startswith(("http://", "https://"))]
-    types = {"专题班": 0, "训练营": 0, "课程页": 0, "频道学习页": 0, "考试": 0, "未知": 0}
-    for url in valid:
-        if re.search(r"/ote/|#/exampreview|#/userexam|#/shamexam", url):
+    valid = []
+    types = {"专题班": 0, "训练营": 0, "课程页": 0, "频道学习页": 0, "考试": 0, "短链接": 0, "未知": 0}
+    for line in lines:
+        short = manual_short_link(line)
+        url = short or line
+        if "ccb.com" not in url or not url.startswith(("http://", "https://")):
+            continue
+        valid.append(url)
+        if short:
+            types["短链接"] += 1
+        elif re.search(r"/ote/|#/exampreview|#/userexam|#/shamexam", url):
             types["考试"] += 1
         elif re.search(r"#/channel/show/[^/?#]+", url):
             types["频道学习页"] += 1

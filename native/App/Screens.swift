@@ -109,10 +109,13 @@ struct LearningSettingsView: View {
     @State private var central: GoalSettings
     @State private var online: GoalSettings
     @State private var links: String
+    @State private var inspectedLinks: String?
     @State private var parsed: [String] = []
     @State private var types: [String: Int] = [:]
     @State private var invalid = 0
-    @State private var isParsing = false
+    @State private var parsingFailed = false
+    private var isParsing: Bool { mode == .manual && inspectedLinks != links && !parsingFailed }
+    private var expanding: Bool { isParsing && links.localizedCaseInsensitiveContains("s.u.ccb.com/") }
     @State private var busy = false
     @State private var feedback: String?
 
@@ -157,7 +160,7 @@ struct LearningSettingsView: View {
 
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SaveBar(feedback: learningFeedback, busy: busy || isParsing) {
+            SaveBar(feedback: expanding ? "短链接展开后即可保存或开始学习" : learningFeedback, busy: busy || (isParsing && !expanding)) {
                 if !model.active {
                     Button(model.guiding(.learning) ? "仅保存" : "保存") { Task { await save(start: false) } }
                         .buttonStyle(.glass)
@@ -170,7 +173,7 @@ struct LearningSettingsView: View {
                 .disabled(!validTask || !model.configuration.hasRuntimeSettings || !model.account.configured
                           || model.status == .stopping || model.installationRequested)
             }
-            .disabled(!model.connected || busy || isParsing || !validInput)
+            .disabled(!model.connected || busy || isParsing || (mode == .manual && parsingFailed) || !validInput)
             .frame(maxWidth: 790)
             .padding(.horizontal, Tide.contentPadding)
             .padding(.vertical, 13)
@@ -178,6 +181,8 @@ struct LearningSettingsView: View {
             .background(.regularMaterial)
         }
         .task(id: links) { await inspectLinks(links) }
+        .onChange(of: expanding, initial: true) { _, pending in model.resolvingLinks = pending }
+        .onDisappear { model.resolvingLinks = false }
         .animation(reduceMotion || model.configuration.reducedMotion ? nil : Tide.spring, value: central.source)
         .animation(reduceMotion || model.configuration.reducedMotion ? nil : Tide.spring, value: online.source)
     }
@@ -280,7 +285,7 @@ struct LearningSettingsView: View {
 
     private var manualEditor: some View {
         SectionSurface(title: "学习链接", icon: "link") {
-            Text("每行一个链接。开始前会检查格式并识别类型。")
+            Text("每行一个链接。粘贴建行学习短链接后会自动展开。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             TextEditor(text: $links)
@@ -291,38 +296,57 @@ struct LearningSettingsView: View {
                 .background(Tide.canvas, in: .rect(cornerRadius: 11))
                 .accessibilityLabel("学习链接，每行一个")
                 .accessibilityIdentifier("learning-links")
-            Text(linkSummary)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(invalid > 0 ? Color.orange : Color.secondary)
+            HStack(spacing: 7) {
+                if expanding {
+                    if reduceMotion || model.configuration.reducedMotion {
+                        Image(systemName: "link")
+                    } else {
+                        ProgressView().controlSize(.small).tint(Color.accentColor)
+                    }
+                }
+                Text(linkSummary)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(expanding ? Color.accentColor : (invalid > 0 ? Color.orange : Color.secondary))
+                if parsingFailed {
+                    Button("重试") { Task { await inspectLinks(links) } }
+                }
+            }
+            .animation(reduceMotion || model.configuration.reducedMotion ? nil : .easeOut(duration: 0.18), value: expanding)
         }
     }
 
     private var linkSummary: String {
-        if isParsing { return "正在识别链接…" }
+        if parsingFailed { return "链接识别失败" }
+        if isParsing { return expanding ? "正在展开短链接…" : "正在识别链接…" }
         if links.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "等待输入链接" }
         let counts = types.keys.sorted().compactMap { name in
             types[name].flatMap { $0 > 0 ? "\(name) \($0)" : nil }
         }
+        let hint = types["短链接", default: 0] > 0 ? ["短链接暂未展开，开始时重试"] : []
         let errors = invalid > 0 ? ["无效 \(invalid)"] : []
-        return (["已识别 \(parsed.count) 个"] + counts + errors).joined(separator: " · ")
+        return (["已识别 \(parsed.count) 个"] + counts + errors + hint).joined(separator: " · ")
     }
 
     private func inspectLinks(_ text: String) async {
-        isParsing = true
-        defer { if !Task.isCancelled { isParsing = false } }
+        parsingFailed = false
+        if inspectedLinks == text { return }
         do {
-            try await Task.sleep(for: .milliseconds(140))
-            let reply = try await model.engine.request("input.parse_urls", ["text": text])
-            guard !Task.isCancelled else { return }
+            try await Task.sleep(for: .milliseconds(300))
+            let reply = try await model.engine.request("input.parse_urls", ["text": text, "expand": true])
+            guard !Task.isCancelled, links == text else { return }
             parsed = reply["urls"] as? [String] ?? []
             types = reply["types"] as? [String: Int] ?? [:]
             invalid = reply["invalid"] as? Int ?? 0
+            let expanded = reply["text"] as? String ?? text
+            inspectedLinks = expanded
+            if expanded != text { links = expanded }
         } catch {
-            if !Task.isCancelled { feedback = error.localizedDescription }
+            if !Task.isCancelled && links == text { parsingFailed = true }
         }
     }
 
     private func save(start: Bool) async {
+        guard !busy, mode != .manual || inspectedLinks == links else { return }
         busy = true
         defer { busy = false }
         do {

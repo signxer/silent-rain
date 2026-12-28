@@ -57,6 +57,29 @@ if __name__ == "__main__":
     page.goals[0].amount.setValue(12.25)
     page.stop_mode.setCurrentItem("internal")
     QTest.mouseClick(page.mode.items["manual"], Qt.LeftButton)
+    short = "https://s.u.ccb.com/Ab123"
+    full = "https://u.ccb.com/course/#/detail/abc"
+    win.cfg_reduced_motion = False
+    with patch("learning_workflow._resolve_short_link", return_value=full):
+        page.urls.setPlainText("说明😀\n" + short)
+        assert not page.primary.isEnabled() and not page.secondary.isEnabled()
+        assert not page.link_bar.isHidden() and page.resolving_links
+        with patch.object(win.screen_dashboard, "start_learning") as start:
+            win._start_shortcut()
+            page.save()
+            start.assert_not_called()
+            assert current() == page
+        for _ in range(60):
+            QTest.qWait(25)
+            if full in page.urls.toPlainText():
+                break
+        assert page.urls.toPlainText() == "说明😀\n" + full
+        assert "课程页 1" in page.summary.text()
+        assert page.link_bar.isHidden() and not page.resolving_links
+        assert page.primary.isEnabled() and page.secondary.isEnabled()
+        win.cfg_reduced_motion = True
+        page._apply_links(short, full)
+        assert page.urls.toPlainText() == "说明😀\n" + full
     page.urls.setPlainText("example\nhttps://u.ccb.com/course/123")
     page.secondary.click()
     assert not win.task_active()

@@ -329,6 +329,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var startedAt: Date?
     @Published private(set) var endedAt: Date?
     @Published private(set) var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    @Published var resolvingLinks = false
     @Published private(set) var connected = false
     @Published private(set) var installationRequested = false
     let engine = EngineClient()
@@ -366,7 +367,7 @@ final class WorkspaceModel: ObservableObject {
         return (taskStage?.rawValue ?? "准备") + "中"
     }
     var setup: InitialSetup { InitialSetup(configuration, account) }
-    var canRun: Bool { connected && setup.remaining.isEmpty }
+    var canRun: Bool { connected && !resolvingLinks && setup.remaining.isEmpty }
 
     func guiding(_ step: WorkspacePage) -> Bool {
         connected && page == step && InitialSetup.steps.contains(step) && !setup.remaining.isEmpty
@@ -497,7 +498,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func start() async {
-        guard !active, connected, !installationRequested else { return }
+        guard !resolvingLinks, !active, connected, !installationRequested else { return }
         if let next = setup.remaining.first { page = next; return }
         page = .dashboard
         await requestLogin(for: .study)

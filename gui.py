@@ -41,7 +41,7 @@ from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     LineEdit, PasswordLineEdit, SpinBox, DoubleSpinBox,
     CheckBox,
-    TableWidget, ProgressBar,
+    TableWidget, ProgressBar, IndeterminateProgressBar,
     PlainTextEdit,
     SubtitleLabel, BodyLabel, CaptionLabel, StrongBodyLabel,
     InfoBar, InfoBarPosition,
@@ -68,7 +68,7 @@ from main import (
 
 
 from learning_workflow import (
-    merge_config, normalized_goals, parse_manual_urls, read_config, resolve_required_goal, run_learning, sync_hours,
+    expand_manual_text, merge_config, normalized_goals, parse_manual_urls, read_config, resolve_required_goal, run_learning, sync_hours,
 )
 
 
@@ -1195,6 +1195,8 @@ class GoalControls(Section):
 
 
 class GoalScreen(SettingsPage):
+    links_expanded = Signal(str, str)
+
     def __init__(self, win):
         super().__init__(win, "learning", "学习设置", "按培训目标安排课程，或直接学习指定链接。")
         self._load_goal()
@@ -1219,12 +1221,17 @@ class GoalScreen(SettingsPage):
             goal.amount.valueChanged.connect(self.validate)
         self.body.addWidget(self.auto)
         self.manual = Section("学习链接", FIF.LINK)
-        self.manual.body.addWidget(label("每行一个链接，支持课程、专题班、训练营、频道学习页和考试。", "cardMeta", True))
+        self.manual.body.addWidget(label("每行一个链接。粘贴建行学习短链接后会自动展开。", "cardMeta", True))
         self.urls = PlainTextEdit()
         self.urls.setPlaceholderText("粘贴学习链接…")
         self.urls.setPlainText("\n".join(win.cfg_manual_urls))
         self.urls.setMinimumHeight(176)
         self.manual.body.addWidget(self.urls)
+        self.link_bar = IndeterminateProgressBar(start=False)
+        self.link_bar.hide()
+        self.link_bar.setFixedHeight(3)
+        self.link_bar.setAccessibleName("正在展开短链接")
+        self.manual.body.addWidget(self.link_bar)
         self.summary = label("", "heroKicker", True)
         self.manual.body.addWidget(self.summary)
         self.body.addWidget(self.manual)
@@ -1232,8 +1239,59 @@ class GoalScreen(SettingsPage):
         self.actions.insertWidget(1, self.secondary)
         self.secondary.clicked.connect(lambda: self.save(False))
         self.mode.currentItemChanged.connect(self.change_mode)
-        self.urls.textChanged.connect(self.validate)
+        self._link_timer = QTimer(self)
+        self._link_timer.setSingleShot(True)
+        self._link_timer.timeout.connect(self._expand_links)
+        self.links_expanded.connect(self._apply_links)
+        self._link_pending = False
+        self.urls.textChanged.connect(self._links_changed)
+        self._links_changed()
         self.change_mode(win.cfg_mode)
+
+    def _links_changed(self):
+        self._link_timer.stop()
+        self._link_pending = bool(parse_manual_urls(self.urls.toPlainText())[2]["短链接"])
+        if self._link_pending:
+            self._link_timer.start(300)
+        self.validate()
+
+    def _expand_links(self):
+        source = self.urls.toPlainText()
+
+        def resolve():
+            try:
+                expanded = expand_manual_text(source)
+            except Exception as exc:
+                debug(f"短链接预览失败: {type(exc).__name__}")
+                expanded = source
+            try:
+                self.links_expanded.emit(source, expanded)
+            except RuntimeError:
+                pass  # 设置窗口已关闭
+
+        threading.Thread(target=resolve, daemon=True).start()
+
+    def _apply_links(self, source, expanded):
+        if self.urls.toPlainText() != source:
+            return
+        self._link_pending = False
+        if expanded != source:
+            # 只改动短链所在行，保留其他行的光标和撤销历史。
+            cursor = self.urls.textCursor()
+            before, after = source.split("\n"), expanded.split("\n")
+            self.urls.blockSignals(True)
+            try:
+                cursor.beginEditBlock()
+                for i in reversed(range(len(before))):
+                    if before[i] != after[i]:
+                        block = self.urls.document().findBlockByNumber(i)
+                        cursor.setPosition(block.position())
+                        cursor.setPosition(block.position() + block.length() - 1, cursor.MoveMode.KeepAnchor)
+                        cursor.insertText(after[i])
+                cursor.endEditBlock()
+            finally:
+                self.urls.blockSignals(False)
+        self.validate()
 
     def change_mode(self, mode):
         self.auto.setVisible(mode == "auto")
@@ -1244,15 +1302,25 @@ class GoalScreen(SettingsPage):
     def validate(self, *_):
         lines, urls, counts = parse_manual_urls(self.urls.toPlainText())
         summary = [f"{name} {n}" for name, n in counts.items() if n]
+        if counts.get("短链接"):
+            summary.append("正在展开…" if self._link_pending else "短链接暂未展开，开始时重试")
         if len(lines) > len(urls):
             summary.append(f"忽略 {len(lines) - len(urls)} 条无效链接")
         self.summary.setText("  ·  ".join(summary) or "等待添加链接")
         manual = self.mode.currentRouteKey() == "manual"
+        pending = manual and self._link_pending
+        animate = pending and not self.window().cfg_reduced_motion
+        if animate and self.link_bar.isHidden():
+            self.link_bar.start()
+        elif not animate:
+            self.link_bar.stop()
+        self.link_bar.setVisible(animate)
+        self.window().screen_dashboard.btn_restart.setEnabled(not pending)
         fields = [goal.values() for goal in self.goals]
         valid = manual or all(source != "custom" or value > 0 for _, value, _, source in fields)
         ready = bool(urls) if manual else any(on for on, *_ in fields)
         guiding = bool(self.window().pending_setup())
-        self.secondary.setEnabled(valid and (ready or not guiding))
+        self.secondary.setEnabled(not pending and valid and (ready or not guiding))
         if not self.window().task_active():
             if not ready and guiding:
                 self.feedback.setText("请添加有效链接。" if manual else "请选择至少一项目标。")
@@ -1260,9 +1328,15 @@ class GoalScreen(SettingsPage):
                 self.feedback.setText("自定义学时需大于 0。")
             else:
                 self.feedback.clear()
-        self.primary.setEnabled(valid and ready and not self.window().pending_setup(refresh=True))
+        self.primary.setEnabled(not pending and valid and ready and not self.window().pending_setup(refresh=True))
+
+    @property
+    def resolving_links(self):
+        return self._link_pending and self.mode.currentRouteKey() == "manual"
 
     def save(self, start=True):
+        if self.resolving_links:
+            return
         win = self.window()
         if win.settings_locked():
             return
@@ -3621,6 +3695,8 @@ class MainWindow(_BaseWindow):
                 or (self.task_active() and not panel.btn_stop.isEnabled()))
 
     def run_task(self, refresh=False, instant=False):
+        if not refresh and self.screen_learning.resolving_links:
+            return
         if self.settings_locked() or (refresh and self.task_active()):
             return
         pending = self.pending_setup(refresh)
