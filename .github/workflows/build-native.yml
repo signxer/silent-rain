@@ -97,6 +97,16 @@ jobs:
           # 版本必须是真实版本号，不能是 dev
           echo "$OUT" | grep -q '"version": *"dev"' && { echo "::error::引擎版本回退为 dev"; exit 1; } || true
 
+      - name: Compare default and bundled DeepSeek TLS trust on macOS
+        run: |
+          status=0
+          native/Engine/dist/MoistenEngine/MoistenEngine --check-deepseek-tls || status=$?
+          case "$status" in
+            0) echo "DeepSeek TLS default=ok bundled=ok" ;;
+            2) echo "DeepSeek TLS default=untrusted bundled=ok" ;;
+            *) echo "::error::DeepSeek TLS probe failed ($status)"; exit 1 ;;
+          esac
+
       - name: Install Chromium for smoke test
         # 仅在 CI 中验证浏览器能力；发布产物不含浏览器（首次运行按需下载）
         run: python3 -m playwright install chromium

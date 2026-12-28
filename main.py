@@ -8,6 +8,7 @@ import platform
 import queue
 import random
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -808,6 +809,45 @@ class DeepSeekError(Exception):
     """DeepSeek 接口调用失败"""
 
 
+class DeepSeekCertificateError(DeepSeekError):
+    """证书校验失败，重复发送同一请求无助于恢复。"""
+
+
+def _deepseek_ssl_context():
+    context = ssl.create_default_context()
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return context
+    if sys.platform == "win32":
+        # 保留 Windows 系统证书，补充未及时更新的公共根证书。
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    # 打包的 OpenSSL 可能仍指向构建机 Python.framework 下的证书目录。
+    elif sys.platform == "darwin" and os.path.isfile("/etc/ssl/cert.pem"):
+        context.load_verify_locations(cafile="/etc/ssl/cert.pem")
+    return context
+
+
+def check_deepseek_tls():
+    """安装包自检，仅握手。退出码 2 表示只有补充证书后才通过。"""
+    import socket
+    host = urlsplit(DEEPSEEK_DEFAULT_BASE_URL).hostname
+
+    def verify(context):
+        if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+            raise RuntimeError("TLS verification is required")
+        with socket.create_connection((host, 443), timeout=10) as sock:
+            with context.wrap_socket(sock, server_hostname=host):
+                pass
+
+    try:
+        verify(ssl.create_default_context())
+        result = 0
+    except ssl.SSLCertVerificationError:
+        result = 2
+    verify(_deepseek_ssl_context())
+    return result
+
+
 # 配置里的密钥做一层混淆（与账号密码同一套 XOR+base64），避免明文落盘
 _SECRET_PREFIX = "enc:"
 
@@ -915,7 +955,7 @@ class DeepSeekClient:
         req.add_header("Accept", "application/json")
         req.add_header("Authorization", f"Bearer {self.api_key}")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=_deepseek_ssl_context()) as resp:
                 return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
         except urllib.error.HTTPError as e:
             detail = ""
@@ -924,8 +964,13 @@ class DeepSeekClient:
             except Exception:
                 pass
             raise DeepSeekError(f"HTTP {e.code}: {detail or e.reason}") from e
-        except urllib.error.URLError as e:
-            raise DeepSeekError(f"网络错误: {e.reason}") from e
+        except (urllib.error.URLError, ssl.SSLCertVerificationError) as e:
+            reason = e.reason if isinstance(e, urllib.error.URLError) else e
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                raise DeepSeekCertificateError(
+                    "无法验证 DeepSeek 的 HTTPS 证书。请检查系统日期、受信任的根证书及代理设置。"
+                ) from e
+            raise DeepSeekError(f"网络错误: {reason}") from e
 
     async def chat(self, messages: List[Dict], json_mode: bool = True,
                    max_tokens: int = 8192, retries: int = 3) -> str:
@@ -947,6 +992,8 @@ class DeepSeekClient:
             payload = self._build_payload(messages, json_mode, budget)
             try:
                 data = await loop.run_in_executor(None, self._post, "/chat/completions", payload)
+            except DeepSeekCertificateError:
+                raise
             except DeepSeekError as e:
                 last_err = e
                 # 400/401/403 属于配置错误，重试无意义

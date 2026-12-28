@@ -40,6 +40,9 @@ def _silence_console_noise() -> None:
 
 def main() -> None:
     _setup_paths()
+    if sys.argv[1:] == ["--check-deepseek-tls"]:
+        from main import check_deepseek_tls
+        sys.exit(check_deepseek_tls())
     protocol_out = sys.stdout
     _silence_console_noise()
 

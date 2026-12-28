@@ -84,6 +84,16 @@ jobs:
             }
           }
 
+      - name: Compare default and bundled DeepSeek TLS trust on Windows
+        shell: pwsh
+        run: |
+          $probe = Start-Process -FilePath "$env:RUNNER_TEMP/portable/Moisten/Moisten.exe" -ArgumentList '--check-deepseek-tls' -Wait -PassThru
+          switch ($probe.ExitCode) {
+            0 { Write-Host "DeepSeek TLS default=ok bundled=ok" }
+            2 { Write-Host "DeepSeek TLS default=untrusted bundled=ok" }
+            default { throw "DeepSeek TLS probe failed ($($probe.ExitCode))" }
+          }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

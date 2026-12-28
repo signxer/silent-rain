@@ -4278,4 +4278,7 @@ def _main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-deepseek-tls"]:
+        from main import check_deepseek_tls
+        sys.exit(check_deepseek_tls())
     main()
