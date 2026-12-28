@@ -46,6 +46,15 @@ class EngineBridgeProtocolTests(unittest.TestCase):
         self.assertEqual(result["types"]["考试"], 2)
         self.assertEqual(result["types"]["短链接"], 1)
 
+    def test_plain_link_returns_before_shutdown(self):
+        bridge, out = self._bridge()
+        req = {"id": 2, "method": "input.parse_urls",
+               "params": {"text": "https://u.ccb.com/course/#/course?id=abc", "expand": True}}
+        with patch("engine_bridge.threading.Thread") as thread:
+            bridge.handle_line(json.dumps(req), background=True)
+            thread.assert_not_called()
+        self.assertEqual(self._lines(out)[0]["result"]["invalid"], 0)
+
     def test_version_roundtrip(self):
         bridge, out = self._bridge()
         ok = bridge.handle_line('{"jsonrpc":"2.0","id":1,"method":"engine.version"}')

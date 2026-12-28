@@ -266,7 +266,10 @@ class EngineBridge:
             self.respond(req_id, error={"code": -32603, "message": "已有任务在运行"})
             return True
 
-        if background and method in {"update.check", "exam.test_connection", "input.parse_urls"}:
+        # 普通链接同步回复，避免随后到达的 shutdown 抢在解析响应之前退出。
+        expand_short = (method == "input.parse_urls" and isinstance(params, dict)
+                        and params.get("expand") and "s.u.ccb.com/" in str(params.get("text", "")).lower().replace(r"\/", "/"))
+        if background and (method in {"update.check", "exam.test_connection"} or expand_short):
             threading.Thread(target=self._dispatch, args=(fn, params, req_id), daemon=True).start()
         else:
             self._dispatch(fn, params, req_id)
